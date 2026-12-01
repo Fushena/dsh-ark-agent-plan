@@ -344,16 +344,22 @@ test('A-H3: index.js uses ctx.inject(["tools"]) and only logs success when regis
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(logs.some((l) => l.m.includes('已注册工具')), false, 'tools 未就绪时不得伪造「已注册工具」日志');
 
-  // 延迟提供 tools 服务后自动触发子 fiber 注册并记成功日志
+  // 延迟提供 tools 服务后自动触发子 fiber 注册并记成功日志，且携带按 provider 隔离的 when 门控
+  const registerOpts = [];
   root.provide('tools');
   root.set('tools', {
-    register(tool) {
+    register(tool, options) {
       registered.push(tool.name);
+      registerOpts.push(options);
       return () => { disposedTool = true; };
     },
   });
   await new Promise((r) => setTimeout(r, 30));
   assert.deepEqual(registered, ['ark_text_to_speech']);
+  assert.equal(typeof registerOpts[0]?.when, 'function', 'Ark 工具注册必须带 when provider 隔离门控');
+  assert.equal(registerOpts[0].when({ modelSelection: { provider: 'ark-agent-plan' } }), true);
+  assert.equal(registerOpts[0].when({ modelSelection: { provider: 'qwen-token-plan-full' } }), false);
+  assert.equal(registerOpts[0].when({ modelSelection: { provider: 'deepseek' } }), false);
   assert.ok(logs.some((l) => l.level === 'info' && l.m.includes('已注册工具 ark_text_to_speech')));
   await fiber.dispose();
   assert.equal(disposedTool, true, 'fiber dispose 必须清理已注册的工具句柄');

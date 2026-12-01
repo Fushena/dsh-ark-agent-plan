@@ -261,9 +261,12 @@ export function apply(ctx, config = {}) {
       const tools = createArkTools({ ctx: targetCtx, config, fetchImpl: proxyFetch });
       if (tools.length === 0) return () => {};
       const handles = [];
+      // 按 provider 隔离：仅在当前会话选中本插件 provider 时暴露 Ark 多模态工具，
+      // 避免切到千问或 DSH 自带模型时与 qwen_generate_* 同场竞争或跨云误调。
+      const toolGate = { when: (context) => context?.modelSelection?.provider === providerId };
       for (const tool of tools) {
         try {
-          const handle = toolsSvc.register(tool);
+          const handle = toolsSvc.register(tool, toolGate);
           if (handle) {
             handles.push(handle);
             ctx.logger?.info?.(`${name}: 已注册工具 ${tool.name}`);

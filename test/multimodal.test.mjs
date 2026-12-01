@@ -26,6 +26,7 @@ import { createHash } from 'node:crypto';
 
 const { ArkAgentPlanAdapter } = await import('../lib/adapter.js');
 const { buildMultimodalRequestBody, supportsImageStream } = await import('../lib/multimodal.js');
+const { buildInput } = await import('../lib/content.js');
 const { AGENT_PLAN_TTS_URL, TTS_RESOURCE_ID, TTS_DONE_CODE, DEFAULT_TTS_SPEAKER } = await import('../lib/media-io.js');
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64');
@@ -51,6 +52,15 @@ function fakeAttachments({ fail = false, badRef = false } = {}) {
       saved.push({ name, bytes: data.byteLength });
       const digest = createHash('sha256').update(data).digest('hex');
       return { attachmentId: badRef ? `ark-img-${Date.now()}` : `sha256:${digest}`, name, bytes: data.byteLength };
+    },
+    async saveImage({ data, mediaType, name }) {
+      if (fail) throw new Error('ATTACHMENT_IMAGES_UNSUPPORTED');
+      saved.push({ name, bytes: data.byteLength, mediaType });
+      const digest = createHash('sha256').update(data).digest('hex');
+      return {
+        attachmentId: badRef ? `ark-img-${Date.now()}` : `sha256:${digest}`,
+        mediaType, bytes: data.byteLength, width: 1, height: 1, name,
+      };
     },
   };
 }
@@ -131,6 +141,7 @@ async function expectError(stream, code, pattern) {
   return caught;
 }
 const fileBlocks = (chunks) => chunks.filter((c) => c.type === 'block-end' && c.block?.type === 'file');
+const imageBlocks = (chunks) => chunks.filter((c) => c.type === 'block-end' && c.block?.type === 'image');
 const textOf = (chunks) => chunks.filter((c) => c.type === 'text-delta').map((c) => c.text).join('');
 const finishOf = (chunks) => chunks.find((c) => c.type === 'finish')?.reason;
 
@@ -290,6 +301,44 @@ await withServer(async (req, res) => { await readBody(req); json(res, { created:
   await expectError(adapter.stream(OPTIONS()), 'PROVIDER_ERROR', /未返回任务 ID/);
 });
 
+// 历史：助手生成的 image 块只保留文本句柄，不能拒绝续聊或当作用户图片重传。
+{
+  const attachment = { attachmentId: 'sha256:' + 'a'.repeat(64), mediaType: 'image/png', bytes: PNG.length, width: 1, height: 1, name: 'generated.png' };
+  const attachments = {
+    imageHostPath: (ref) => {
+      assert.equal(ref, attachment);
+      return '/tmp/generated.png';
+    },
+    readImage: () => { throw new Error('历史生成图片不应作为输入图片重新读取'); },
+  };
+  const input = await buildInput({
+    messages: [
+      { role: 'assistant', content: [{ type: 'text', text: '已生成' }, { type: 'image', attachment }] },
+      { role: 'user', content: [{ type: 'text', text: '继续' }] },
+    ],
+  }, MODEL('responses', 'seedream'), attachments);
+  assert.equal(input.length, 2);
+  assert.equal(input[0].role, 'assistant');
+  assert.equal(input[0].content[0].type, 'output_text');
+  assert.match(input[0].content[0].text, /\/tmp\/generated\.png/);
+  assert.deepEqual(input[1].content, [{ type: 'input_text', text: '继续' }]);
+}
+
+// 历史：失效附件的宿主路径查询可能抛 AttachmentError，局部降级不能阻断续聊。
+{
+  const attachment = { attachmentId: 'sha256:' + 'b'.repeat(64), mediaType: 'image/png', bytes: PNG.length, width: 1, height: 1 };
+  const input = await buildInput({
+    messages: [
+      { role: 'assistant', content: [{ type: 'text', text: '已生成' }, { type: 'image', attachment }] },
+      { role: 'user', content: [{ type: 'text', text: '继续' }] },
+    ],
+  }, MODEL('responses', 'seedream'), { imageHostPath: () => { throw new Error('AttachmentError: attachment not found'); } });
+  assert.equal(input.length, 2);
+  assert.equal(input[0].role, 'assistant');
+  assert.deepEqual(input[0].content, [{ type: 'output_text', text: '已生成\n[生成的图片]', annotations: [] }]);
+  assert.deepEqual(input[1].content, [{ type: 'input_text', text: '继续' }]);
+}
+
 // ── 3. 图片：非流式 JSON（pro/flash 系）────────────────────────────────────
 await withServer(async (req, res) => {
   if (req.url === '/1.png') { res.writeHead(200, { 'content-type': 'image/png' }); res.end(PNG); return; }
@@ -305,7 +354,14 @@ await withServer(async (req, res) => {
   });
   // 本地服务器对 /1.png 返回 PNG 字节。
   const chunks = await collect(adapter.stream(OPTIONS()));
-  assert.equal(fileBlocks(chunks).length, 1);
+  const images = imageBlocks(chunks);
+  assert.equal(images.length, 1, '图片必须发 GUI 可展示的 image 块，而不是未知 file 块');
+  assert.deepEqual(images[0].block.attachment, {
+    attachmentId: 'sha256:' + createHash('sha256').update(PNG).digest('hex'),
+    mediaType: 'image/png', bytes: PNG.length, width: 1, height: 1, name: attachments.saved[0].name,
+  });
+  assert.equal(attachments.saved[0].mediaType, 'image/png');
+  assert.equal(fileBlocks(chunks).length, 0);
   assert.equal(finishOf(chunks)?.kind, 'stop');
 });
 
@@ -349,7 +405,8 @@ await withServer(async (req, res) => {
   const attachments = fakeAttachments();
   const adapter = makeAdapter(port, { model: MODEL('images', 'doubao-seedream-5-0-lite-260128'), ctx: makeCtx(attachments) });
   const chunks = await collect(adapter.stream(OPTIONS()));
-  assert.equal(fileBlocks(chunks).length, 2, 'A2: 真实事件名 partial_succeeded 必须被识别（旧代码认的是 partial）');
+  assert.equal(imageBlocks(chunks).length, 2, 'A2: 真实事件名 partial_succeeded 必须被识别（旧代码认的是 partial）');
+  assert.equal(fileBlocks(chunks).length, 0, '图片不能退化成 GUI 不支持的 file 块');
   assert.equal(attachments.saved.length, 2);
   assert.equal(chunks.find((c) => c.type === 'usage')?.usage?.outputTokens, 32768);
   assert.equal(finishOf(chunks)?.kind, 'stop');
@@ -416,7 +473,7 @@ await withServer(async (req, res) => {
 }, async (port) => {
   const adapter = makeAdapter(port, { model: MODEL('images', 'doubao-seedream-5-0-lite-260128'), ctx: makeCtx(fakeAttachments()) });
   const chunks = await collect(adapter.stream(OPTIONS()));
-  assert.equal(fileBlocks(chunks).length, 1, '上游回 JSON 时按 JSON 解析');
+  assert.equal(imageBlocks(chunks).length, 1, '上游回 JSON 时按 JSON 解析');
   assert.equal(finishOf(chunks)?.kind, 'stop');
 });
 
@@ -599,7 +656,7 @@ await withServer(async (req, res) => {
     model: MODEL('images', 'doubao-seedream-4-5'), ctx: makeCtx(fakeAttachments()), requestTimeoutMs: 250,
   });
   const chunks = await collect(adapter.stream(OPTIONS()));
-  assert.equal(fileBlocks(chunks).length, 4, '持续有事件的长生图不能被空闲超时掐断');
+  assert.equal(imageBlocks(chunks).length, 4, '持续有事件的长生图不能被空闲超时掐断');
   assert.equal(finishOf(chunks)?.kind, 'stop');
 });
 

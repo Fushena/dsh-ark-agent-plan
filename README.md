@@ -201,8 +201,7 @@ v1.1.1（2026-11-25，审计整改：工具注册、额度账本、多模态真�
 | 视频契约（A2） | `POST /contents/generations/tasks` 只回 `{id}` → `GET tasks/{id}` 轮询到 `succeeded`；请求体用 `content:[{type:"text",…}]`、无顶层 `prompt`/`stream`；创建无 id、任务 failed、完成无地址都报错；一直 running 到总时限报 TIMEOUT；轮询中取消立刻 ABORTED |
 | 图片契约（A2） | `stream:true` 只对 `seedream-5.0-lite/4.5/4.0` 发（pro/flash/5.5 传了会被上游 400）；事件名 `partial_succeeded`/`partial_failed`/`completed`/`error`；请求体无官方不存在的 `quality`/`n`；按**实际 Content-Type** 分流 SSE/JSON；长生图边读边产出不被空闲超时掐断 |
 | 语音契约（A2） | Agent Plan 语音在 `openspeech.bytedance.com/api/v3/plan/tts/unidirectional`，`X-Api-Key` + `X-Api-Resource-Id: seed-tts-2.0`、请求体 `req_params`、语速用整数 `speech_rate`；响应逐行 JSON（`code:0` 累积 base64、`20000000` 终止）或二进制音频；**成功 = 终止码 + 非空音频 + 魔数像音频**（先报错再补终止码仍失败、半截流报 STREAM_CLOSED） |
-| 产物落库（A2） | 媒体必须经 `attachments.saveFile` 拿**真引用**（`sha256:<64hex>`）后发 `file` 块；自造 `attachmentId` 会被宿主拒（且宿主没有「按 url 下载」通道）；落库失败/非法引用/下载回来是错误页 → 降级给 https 链接并记 warn，不伪造引用也不把整轮判失败 |
-
+| 产物落库（A2） | 图片经 `attachments.saveImage` 拿真引用后发 GUI 可展示的 `image` 块，续聊时助手图片投影成文本句柄；视频/音频经 `saveFile` 发 `file` 块。自造 `attachmentId` 会被宿主拒（且宿主没有「按 url 下载」通道）；落库失败/非法引用/下载回来是错误页 → 降级给 https 链接并记 warn，不伪造引用也不把整轮判失败 |
 同版顺手修复：取消/断流不再伪装成功（宿主无 `finish` 时默认 `{kind:"stop"}`，旧代码 `signal.aborted → break` 会把半截产物当正常回答持久化）；图片/音频/视频产物过魔数校验（200 + 错误页不再被存成 `.png`/`.mp3`/`.mp4`）；媒体下载逐跳重校验 https 并续空闲超时；`media-io.js` 统一按行读（`\r\n`/`\n`/`\r` 都切、EOF 补尾行）。
 
 v1.1.2（2026-11-25，整合 codex PR #1 + 整合复核修复）新增 `test/asr.test.mjs`（用**真实 `Context` + `LlmRuntime`** 跨宿主 file→text 投影边界验证 ASR）并扩充 `catalog` / `errors` / `multimodal` / `stream`：
@@ -252,6 +251,11 @@ v1.1.6（2026-11-27，动态目录快照持久化 + 新模型点分别名自动�
 - `lib/catalog.js` / `index.js`：将目录启动快照改为动态持久化（`~/.dsh/.ark-plan-catalog-cache.json`，原子 `0600` 写入），每次刷新成功后自动落盘，重启优先加载最新动态快照，仅在首次安装或缓存损坏时退回内置种子。
 - `lib/catalog.js`：新增 `friendlyAliasOf()`，对官方文档里带日期的新模型（如 `kimi-k3-1-pro-261024`）自动派生无日期点分友好别名（`kimi-k3.1-pro`）一并进入零 token 探测，存活后按 `modelKey` 优先友好别名折叠去重、友好别名 404 时自动回落带日期 ID。
 - `lib/builtin-catalog.json` / `lib/pricing.js`：内置种子与本地 AFP 计价表同步补齐 `kimi-k3.1-pro`。
+
+v1.1.7（2026-12-01，provider 工具隔离与多模态续聊修复）：
+- `index.js`：本地生成工具通过 `tools.register(..., { when })` 仅在 Ark provider 上下文启用，不再泄漏到其他模型线路。
+- `lib/multimodal.js` / `lib/content.js`：生成图片经 `attachments.saveImage()` 发真实 `image` 块；历史助手图片仅投影为文本路径，失效附件的 `imageHostPath()` 异常降级为 `[生成的图片]`，不再阻断续聊。视频/音频仍发 `file` 块。
+- `lib/quota.js`：浏览器桥请求使用 `crypto.randomUUID()` 防止并发 ID 冲突，并显式传递 `timeoutMs`。
 
 测试用本机 DeepSeek Harness 内置运行时；其他安装路径用 `DSH_TEST_NODE` 指定。
 
