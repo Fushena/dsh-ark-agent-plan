@@ -1030,3 +1030,56 @@ test('DSH 0.3.0-rc.2 适配与深度审计回归：offloaded 图片、HTTPS rout
   assert.equal(adapterRegistered, true, '缺少 webServer 时仍必须注册 LLM adapter');
   await fiber.dispose();
 });
+
+test('动态目录官方文档规格解析与新模型自动适配：1M 上下文升级、多模态视觉识别、glm-5.4 点分别名与默认推理档位', async () => {
+  const { DynamicCatalog, extractDocModelSpecs, friendlyAliasOf, servedMatches } = await import('../lib/catalog.js');
+
+  assert.equal(friendlyAliasOf('glm-5-4'), 'glm-5.4');
+  assert.equal(friendlyAliasOf('glm-5-4-261123'), 'glm-5.4');
+  assert.equal(friendlyAliasOf('deepseek-v4-1-flash-1214'), 'deepseek-v4.1-flash');
+  assert.equal(servedMatches('deepseek-v4.1-flash', 'deepseek-v4-1-flash-1214'), true);
+
+  const html = `
+    <a href="/docs/ark/glm-5-4">GLM-5.4</a>
+    <table>
+      <tr><th>模型 ID (Model ID)</th><th>能力支持</th><th>上下文窗口</th></tr>
+      <tr><td>doubao-seed-2-1-pro-260628</td><td>深度思考 文本生成 多模态理解</td><td>上下文窗口: 256K 最大输入: 256K 最大输出: 256K</td></tr>
+      <tr><td>doubao-seed-2-1-pro-260915</td><td>深度思考 文本生成 多模态理解</td><td>上下文窗口: 1024K 最大输入: 1024K 最大输出: 256K</td></tr>
+      <tr><td>doubao-seed-2-1-lite-260915</td><td>深度思考 文本生成 多模态理解</td><td>上下文窗口: 1024K 最大输入: 1024K 最大输出: 256K</td></tr>
+      <tr><td>glm-5-4-261123</td><td>深度思考 文本生成 多模态理解</td><td>上下文窗口: 1024K 最大输入: 1024K 最大输出: 128K</td></tr>
+      <tr><td>glm-5-4-261299 即将下线</td><td>文本生成</td><td>上下文窗口: 128K 最大输入: 128K 最大输出: 32K</td></tr>
+    </table>
+  `;
+  const specs = extractDocModelSpecs(html);
+  assert.equal(specs.get('doubao-seed-2-1-pro')?.contextWindow, 1048576, '应优先采纳更新日期 260915 的 1024K 规格');
+  assert.equal(specs.get('doubao-seed-2-1-lite')?.contextWindow, 1048576);
+  assert.equal(specs.get('glm-5-4')?.supportsImage, true, '活跃条目应优先于「即将下线」条目并识别多模态理解');
+  assert.equal(specs.get('glm-5-4')?.contextWindow, 1048576);
+
+  const ctx = { get: (n) => (n === 'credentials' ? { resolve: async () => ({ value: 'TEST_KEY' }) } : undefined) };
+  const catalog = new DynamicCatalog({
+    ctx,
+    probeUrl: 'https://ark.example.invalid/api/plan/v3/responses',
+    apiKeyCandidates: ['T'],
+    pluginName: 'test',
+    docSources: ['https://docs.example.invalid/model-list'],
+    fetchImpl: async (url, init = {}) => {
+      if (String(url).includes('docs.example.invalid')) return new Response(html, { status: 200 });
+      const body = JSON.parse(init.body);
+      if (body.input === 'hi') return new Response(JSON.stringify({ model: body.model }), { status: 200 });
+      return new Response('MissingParameter', { status: 400 });
+    },
+  });
+  await catalog.refresh();
+  const pro = catalog.find('doubao-seed-2.1-pro');
+  assert.equal(pro?.contextWindow, 1048576, '已有内置模型 doubao-seed-2.1-pro 应随官方文档升级至 1M 上下文');
+  const lite = catalog.find('doubao-seed-2.1-lite');
+  assert.equal(lite?.contextWindow, 1048576, '新发现的 doubao-seed-2.1-lite 应自动获取 1M 上下文');
+  assert.equal(lite?.defaultReasoningEffort, 'high', '动态发现的推理模型必须有 defaultReasoningEffort');
+  const glm54 = catalog.find('glm-5.4');
+  assert.ok(glm54, 'glm-5-4 / glm-5-4-261123 应自动派生并优先发布点分友好别名 glm-5.4');
+  assert.deepEqual(glm54.input, ['text', 'image'], 'glm-5.4 应自动从官方文档识别视觉多模态输入');
+  assert.equal(glm54.contextWindow, 1048576);
+  assert.equal(glm54.defaultReasoningEffort, 'high');
+  assert.equal(catalog.find('glm-5-4'), undefined, '同族连字符旧 ID 应折叠去重');
+});

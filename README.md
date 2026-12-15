@@ -270,6 +270,10 @@ v1.1.8（2026-12-15，DSH 0.3.0 全面适配与深度审计修复）：
   - `lib/catalog.js` / `lib/adapter.js` / `lib/asr.js`：并发 `refresh()` 去重、导出 `describeModel` 防止启动期 ASR/TTS/多模态模型误路由、别名验身失败回落带日期原 ID、修复 `reasoningInfo`/`displayModel` 覆盖边界、ASR 不在 `sendAudio` 里续空闲超时且安全关闭 socket。
   - `lib/quota.js` / `lib/pricing.js` / `lib/media-io.js` / `lib/client.js` / `lib/proxy.js` / `lib/timeout.js`：手动 `POST /quota/refresh` 绕过失败退避；桥 RPC 接入 `AbortSignal`/长度上限/`unref`；账本滚窗改 `O(1)` 并补齐模型单价；`media-io` 非阻塞 cancel、DNS 可取消、不丢弃 TTS 终止帧音频；`undici` 优先从 DSH 运行时解析；`client.js` 修复 `fetchQuota({ login: true })` 方法、卸载清理样式并在窗口 resize 时重排面板；`timeout.js` 防 `dispose()` 后误重装定时器。
 
+v1.1.9（2026-12-15，动态目录官方文档规格解析与新模型自动适配）：
+- `lib/catalog.js`：新增 `extractDocModelSpecs()`，在抓取火山方舟 `model-list` 官方清单时同步解析每款模型的真实**上下文窗口**、**最大输出**、**多模态视觉理解**与**深度思考**能力（自动跳过「即将下线」旧行并按日期取最新规格）。新发现模型（如 `doubao-seed-2.1-lite`、`glm-5.4`）和已升级的内置模型（如 `doubao-seed-2.1-pro` 升级至 1M 上下文）均自动获取最新官方规格，不再卡死在静态家族默认值。
+- `lib/catalog.js`：扩展 `friendlyAliasOf()` / `modelKey()` / `servedMatches()` 支持 4/6/8 位日期与连字符版本号（如 `glm-5-4` / `glm-5-4-261123` 自动派生点分友好别名 `glm-5.4` 并支持回落校验）；为动态发现的推理模型补齐 `defaultReasoningEffort`；离线刷新时保留上次动态快照已解析的规格避免回退。
+
 测试用本机 DeepSeek Harness 内置运行时；其他安装路径用 `DSH_TEST_NODE` 指定。
 
 ## License
