@@ -14,7 +14,7 @@ const DEFAULT_ENDPOINT = "https://ark.cn-beijing.volces.com/api/plan/v3";
 const DEFAULT_KEY_CANDIDATES = ["ARK_AGENT_PLAN_CN_API_KEY", "ARK_AGENT_PLAN_API_KEY", "VOLCENGINE_ARK_PLAN_API_KEY", "ARK_CODE_API_KEY"];
 
 export const name = "dsh-ark-agent-plan";
-export const inject = ["llm", "credentials", "timer", "webServer"];
+export const inject = ["llm", "credentials", "timer"];
 
 // DSH settings discover credential inputs through the Config schema's role.
 export const Config = z.object({
@@ -139,8 +139,8 @@ function json(res, status, payload) {
  * @param req - node:http 请求。
  * @param bindHost - webServer 的 bind 地址（`server.host`），可空。
  */
-function trustedRequest(req, bindHost) {
-  const verdict = trustedRouteRequest(req, bindHost);
+function trustedRequest(req, bindHost, protocol) {
+  const verdict = trustedRouteRequest(req, bindHost, protocol);
   if (!verdict.ok) {
     // 只记原因到日志，不回给客户端（避免泄露判定细节）。
     return false;
@@ -151,9 +151,9 @@ function trustedRequest(req, bindHost) {
 export function apply(ctx, config = {}) {
   const providerId = String(config.providerId || "ark-agent-plan");
   const displayName = String(config.displayName || "Volcengine Ark Agent Plan");
-  const endpoint = String(config.endpoint || DEFAULT_ENDPOINT);
-  const responsesUrl = endpoint.replace(/\/?$/, "/responses");
-  const chatUrl = endpoint.replace(/\/?$/, "/chat/completions");
+  const endpoint = String(config.endpoint || DEFAULT_ENDPOINT).trim().replace(/\/+$/, "") || DEFAULT_ENDPOINT;
+  const responsesUrl = `${endpoint}/responses`;
+  const chatUrl = `${endpoint}/chat/completions`;
   const harnessMode = normalizeHarnessMode(config.harness);
   const defaultReasoning = String(config.defaultReasoning || "high");
 
@@ -236,8 +236,13 @@ export function apply(ctx, config = {}) {
   const makeTimer = (fn, ms) => (typeof ctx.interval === "function" ? ctx.interval(fn, ms) : setInterval(fn, ms));
   const clearTimer = (timer) => { try { if (typeof timer === "function") timer(); else clearInterval(timer); } catch { /* best effort */ } };
 
+  const notifyCatalogUpdated = () => {
+    if (stopped) return;
+    if (typeof ctx.emit === "function") ctx.emit("llm/models-updated", providerId);
+    if (typeof ctx.llm.emitAdaptersUpdated === "function") ctx.llm.emitAdaptersUpdated();
+  };
   const refreshCatalog = () => catalog.refresh(refreshSignal()).then((updated) => {
-    if (updated && !stopped && typeof ctx.llm.emitAdaptersUpdated === "function") ctx.llm.emitAdaptersUpdated();
+    if (updated) notifyCatalogUpdated();
     return updated;
   });
 
@@ -257,24 +262,51 @@ export function apply(ctx, config = {}) {
   const registerToolsOn = (targetCtx) => {
     targetCtx.effect(() => {
       const toolsSvc = targetCtx.get?.("tools") ?? targetCtx.tools;
-      if (typeof toolsSvc?.register !== "function") return () => {};
+      if (typeof toolsSvc?.include !== "function" && typeof toolsSvc?.register !== "function") return () => {};
       const tools = createArkTools({ ctx: targetCtx, config, fetchImpl: proxyFetch });
       if (tools.length === 0) return () => {};
       const handles = [];
       // 按 provider 隔离：仅在当前会话选中本插件 provider 时暴露 Ark 多模态工具，
       // 避免切到千问或 DSH 自带模型时与 qwen_generate_* 同场竞争或跨云误调。
-      const toolGate = { when: (context) => context?.modelSelection?.provider === providerId };
-      for (const tool of tools) {
+      // DSH 0.3+ 移除 tools.register 的第二参数 options.when，改用 tools.include(registry)
+      // 按 viewing scope（Agent）实时读取 scope.model.current()?.provider 门控；
+      // 旧版宿主/无 include 替身回落到 tools.register(tool, { when })。
+      if (typeof toolsSvc.include === "function") {
+        const byName = new Map(tools.map((t) => [t.name, t]));
+        const admits = (scope) => {
+          if (scope === undefined) return true;
+          const active = scope?.model?.current?.()?.provider ?? scope?.modelSelection?.provider;
+          return active === providerId;
+        };
+        const registry = {
+          get: (toolName, scope) => (admits(scope) ? byName.get(toolName) : undefined),
+          getAll: (scope) => (admits(scope) ? tools : []),
+        };
         try {
-          const handle = toolsSvc.register(tool, toolGate);
+          const handle = toolsSvc.include(registry);
           if (handle) {
             handles.push(handle);
-            ctx.logger?.info?.(`${name}: 已注册工具 ${tool.name}`);
+            for (const tool of tools) ctx.logger?.info?.(`${name}: 已注册工具 ${tool.name}`);
           } else {
-            ctx.logger?.warn?.(`${name}: 注册工具 ${tool.name} 未返回有效句柄`);
+            ctx.logger?.warn?.(`${name}: 通过 tools.include 注册工具未返回有效句柄`);
           }
         } catch (error) {
-          ctx.logger?.warn?.(`${name}: 注册工具 ${tool.name} 失败（${error instanceof Error ? error.message : String(error)}）`);
+          ctx.logger?.warn?.(`${name}: 注册工具失败（${error instanceof Error ? error.message : String(error)}）`);
+        }
+      } else {
+        const toolGate = { when: (context) => context?.modelSelection?.provider === providerId };
+        for (const tool of tools) {
+          try {
+            const handle = toolsSvc.register(tool, toolGate);
+            if (handle) {
+              handles.push(handle);
+              ctx.logger?.info?.(`${name}: 已注册工具 ${tool.name}`);
+            } else {
+              ctx.logger?.warn?.(`${name}: 注册工具 ${tool.name} 未返回有效句柄`);
+            }
+          } catch (error) {
+            ctx.logger?.warn?.(`${name}: 注册工具 ${tool.name} 失败（${error instanceof Error ? error.message : String(error)}）`);
+          }
         }
       }
       return () => {
@@ -297,65 +329,76 @@ export function apply(ctx, config = {}) {
       stopped = true;
       lifetime.abort();
       quota.dispose();
-      try { proxyFetch.close?.(); } catch { /* best effort */ }
+      Promise.resolve(proxyFetch.close?.()).catch(() => {});
       clearTimer(timer);
     };
   }, "ark-agent-plan: catalog refresh");
 
-  // 额度面板数据路由（仅同源）：GET /ark-agent-plan/quota
-  ctx.effect(() => {
-    const server = ctx.get?.("webServer");
-    if (server === undefined || typeof server.register !== "function") return () => {};
-    // bind 地址用于 Host 栅栏的第二条：请求 Host 等于监听地址时也放行
-    // （适用于显式 bind 到非 loopback 单接口的场景）。只读配置值，不随请求变化。
-    const bindHost = typeof server.host === "string" ? server.host : undefined;
-    try {
-      const handle = server.register({
-        kind: "prefix",
-        path: ROUTE_PREFIX,
-        async handler(req, res) {
-          // 所有路由分支之前先过守卫（含 404 分支，避免路径枚举）。
-          if (!trustedRequest(req, bindHost)) return json(res, 403, { error: "forbidden" });
-          let sub = "";
-          try {
-            sub = new URL(req.url ?? "/", "http://localhost").pathname
-              .slice(ROUTE_PREFIX.length).replace(/^\/+/, "");
-          } catch { /* keep "" */ }
-          if (req.method === "GET" && (sub === "quota" || sub === "")) {
-            const peeked = quota.peek();
-            // 后端缓存过期才回源，避免每次打开面板都打控制台。
-            // GET 一律不碰浏览器（allowBrowser 默认 false）；缓存过期也只走纯 Node。
-            const result = peeked.stale ? await quota.refresh({ force: true }) : { ok: true, data: peeked };
-            return json(res, 200, result.ok
-              ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, bridge: bridgeAvailable(), proxy: proxyLabel ?? null }
-              : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });
-          }
-          // 手动更新凭据：**唯一**允许碰浏览器的入口（用户显式点击触发）。
-          if (req.method === "POST" && sub === "quota/login") {
-            const result = await quota.refresh({
-              force: true,
-              allowBrowser: config.allowBrowserForQuota !== false,
-            });
-            return json(res, 200, result.ok
-              ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, bridge: bridgeAvailable(), proxy: proxyLabel ?? null }
-              : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });
-          }
-          if (req.method === "POST" && sub === "quota/refresh") {
-            // 普通刷新同样不许碰浏览器，只有用户点「更新凭据」才走 quota/login。
-            const result = await quota.refresh({ force: true });
-            return json(res, 200, result.ok
-              ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, bridge: bridgeAvailable(), proxy: proxyLabel ?? null }
-              : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });
-          }
-          return json(res, 404, { error: "not found" });
-        },
-      });
-      return typeof handle === "function" ? handle : () => { try { handle?.dispose?.(); } catch { /* best effort */ } };
-    } catch (error) {
-      ctx.logger?.warn?.(`${name}: 额度路由注册失败（${error instanceof Error ? error.message : String(error)}）`);
-      return () => {};
-    }
-  }, "ark-agent-plan: quota route");
+  // 额度面板数据路由（仅同源）：GET /ark-agent-plan/quota。
+  // 通过 ctx.inject(["webServer"], ...) 可选依赖注入：headless/CLI/ACP 等无 webServer
+  // 的 profile 不会阻塞整个 LLM provider 的激活。
+  const registerQuotaRouteOn = (targetCtx) => {
+    targetCtx.effect(() => {
+      const server = targetCtx.get?.("webServer");
+      if (server === undefined || typeof server.register !== "function") return () => {};
+      // bind 地址用于 Host 栅栏的第二条：请求 Host 等于监听地址时也放行
+      // （适用于显式 bind 到非 loopback 单接口的场景）。只读配置值，不随请求变化。
+      const bindHost = typeof server.host === "string" ? server.host : undefined;
+      const protocol = typeof server.protocol === "string" ? server.protocol : undefined;
+      try {
+        const handle = server.register({
+          kind: "prefix",
+          path: ROUTE_PREFIX,
+          async handler(req, res) {
+            // 所有路由分支之前先过守卫（含 404 分支，避免路径枚举）。
+            if (!trustedRequest(req, bindHost, protocol)) return json(res, 403, { error: "forbidden" });
+            let sub = "";
+            try {
+              sub = new URL(req.url ?? "/", "http://localhost").pathname
+                .slice(ROUTE_PREFIX.length).replace(/^\/+/, "");
+            } catch { /* keep "" */ }
+            if (req.method === "GET" && (sub === "quota" || sub === "")) {
+              const peeked = quota.peek();
+              // 后端缓存过期才回源，避免每次打开面板都打控制台。
+              // GET 一律不碰浏览器（allowBrowser 默认 false）；缓存过期也只走纯 Node。
+              const result = peeked.stale ? await quota.refresh({ force: true }) : { ok: true, data: peeked };
+              return json(res, 200, result.ok
+                ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, bridge: bridgeAvailable(), proxy: proxyLabel ?? null }
+                : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });
+            }
+            // 手动更新凭据：**唯一**允许碰浏览器的入口（用户显式点击触发）。
+            if (req.method === "POST" && sub === "quota/login") {
+              const result = await quota.refresh({
+                force: true,
+                allowBrowser: config.allowBrowserForQuota !== false,
+              });
+              return json(res, 200, result.ok
+                ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, bridge: bridgeAvailable(), proxy: proxyLabel ?? null }
+                : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });
+            }
+            if (req.method === "POST" && sub === "quota/refresh") {
+              // 普通刷新同样不许碰浏览器，只有用户点「更新凭据」才走 quota/login；
+              // 但作为用户显式点击，绕过自动轮询的失败退避窗口立即回源。
+              const result = await quota.refresh({ force: true, bypassBackoff: true });
+              return json(res, 200, result.ok
+                ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, bridge: bridgeAvailable(), proxy: proxyLabel ?? null }
+                : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });
+            }
+            return json(res, 404, { error: "not found" });
+          },
+        });
+        return typeof handle === "function" ? handle : () => { try { handle?.dispose?.(); } catch { /* best effort */ } };
+      } catch (error) {
+        ctx.logger?.warn?.(`${name}: 额度路由注册失败（${error instanceof Error ? error.message : String(error)}）`);
+        return () => {};
+      }
+    }, "ark-agent-plan: quota route");
+  };
+  if (typeof ctx.inject === "function") {
+    ctx.inject(["webServer"], (innerCtx) => registerQuotaRouteOn(innerCtx));
+  } else {
+    registerQuotaRouteOn(ctx);
+  }
 
   const mcpCount = Array.isArray(config.mcpServers) ? config.mcpServers.filter((s) => s?.server_url).length : 0;
   const enabledTools = [

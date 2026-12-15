@@ -1,9 +1,9 @@
 # dsh-ark-agent-plan
 
-**火山方舟 Agent Plan 插件 · Volcengine Ark Agent Plan Provider Plugin for DeepSeek Harness (DSH 0.2.x)**
+**火山方舟 Agent Plan 插件 · Volcengine Ark Agent Plan Provider Plugin for DeepSeek Harness (DSH 0.2.x / 0.3.x)**
 
 [![Release](https://img.shields.io/github/v/release/Fushena/dsh-ark-agent-plan?style=flat-square)](https://github.com/Fushena/dsh-ark-agent-plan/releases)
-[![DSH](https://img.shields.io/badge/DeepSeek%20Harness-0.2.x-blue?style=flat-square)](#前置条件与平台支持--prerequisites)
+[![DSH](https://img.shields.io/badge/DeepSeek%20Harness-0.2.x%20%7C%200.3.x-blue?style=flat-square)](#前置条件与平台支持--prerequisites)
 [![License](https://img.shields.io/github/license/Fushena/dsh-ark-agent-plan?style=flat-square)](./LICENSE)
 
 ---
@@ -256,6 +256,19 @@ v1.1.7（2026-12-01，provider 工具隔离与多模态续聊修复）：
 - `index.js`：本地生成工具通过 `tools.register(..., { when })` 仅在 Ark provider 上下文启用，不再泄漏到其他模型线路。
 - `lib/multimodal.js` / `lib/content.js`：生成图片经 `attachments.saveImage()` 发真实 `image` 块；历史助手图片仅投影为文本路径，失效附件的 `imageHostPath()` 异常降级为 `[生成的图片]`，不再阻断续聊。视频/音频仍发 `file` 块。
 - `lib/quota.js`：浏览器桥请求使用 `crypto.randomUUID()` 防止并发 ID 冲突，并显式传递 `timeoutMs`。
+
+v1.1.8（2026-12-15，DSH 0.3.0 全面适配与深度审计修复）：
+- **DSH 0.3.0 兼容适配**：
+  - `package.json`：声明 `engines.dsh: ">=0.2.1-rc.5 <0.4.0-0"` 与兼容 `cordis 4.2` / `schemastery 3.20` / `dsh-llm` / `dsh-credentials 0.3.x` 的 `peerDependencies`。
+  - `lib/apikey.js`：适配 `dsh-llm 0.3` 移除 `assertUsableApiKey` 的变更，改用 `dsh-credentials` 的 `normalizeApiKey` + `INVALID_CREDENTIAL_CODE`，并校验凭据引用名防非法引用抛未捕获 `TypeError`。
+  - `index.js`：适配 `dsh-tools 0.3` 移除 `register(tool, { when })` 第二参数的变更，优先经 `tools.include(registry)` 按 `scope.model.current()?.provider` 实时隔离工具；将 `webServer` 改为可选注入（无 WebServer 的 headless/CLI/ACP profile 可正常激活 provider）；目录刷新改发公开 `llm/models-updated` 事件。
+  - `lib/ark-tools.js`：移除 DSH 0.3 PTC 不支持的 `minimum`/`maximum` 参数关键字（`n` 改用 `enum`），防止 PTC 模式下工具签名退化为 `unknown`；安全校验上游 `url`/`b64_json`。
+  - `lib/content.js` / `lib/multimodal.js`：遵守 DSH 0.3 `ImageBlock.offloaded` 契约（卸载图片投影为文本占位，不再重读磁盘）；显式处理 `developer` 消息；扩充 IPv6 6to4/Teredo 私网拦截。
+  - `lib/route-guard.js`：适配 DSH 0.3 HTTPS/TLS 监听协议（`server.protocol` / `req.socket.encrypted`），端口 443 同源请求不再误报 403。
+- **稳定性与细节优化**：
+  - `lib/multimodal.js` / `lib/ark-api.js`：视频轮询容忍连续瞬时网络/429/5xx 抖动并附带 `taskId`；视频成品下载超时退化为返回链接而非触发上层重试重复建单；`ark-api` 补齐 `attributionHeaders()`。
+  - `lib/catalog.js` / `lib/adapter.js` / `lib/asr.js`：并发 `refresh()` 去重、导出 `describeModel` 防止启动期 ASR/TTS/多模态模型误路由、别名验身失败回落带日期原 ID、修复 `reasoningInfo`/`displayModel` 覆盖边界、ASR 不在 `sendAudio` 里续空闲超时且安全关闭 socket。
+  - `lib/quota.js` / `lib/pricing.js` / `lib/media-io.js` / `lib/client.js` / `lib/proxy.js` / `lib/timeout.js`：手动 `POST /quota/refresh` 绕过失败退避；桥 RPC 接入 `AbortSignal`/长度上限/`unref`；账本滚窗改 `O(1)` 并补齐模型单价；`media-io` 非阻塞 cancel、DNS 可取消、不丢弃 TTS 终止帧音频；`undici` 优先从 DSH 运行时解析；`client.js` 修复 `fetchQuota({ login: true })` 方法、卸载清理样式并在窗口 resize 时重排面板；`timeout.js` 防 `dispose()` 后误重装定时器。
 
 测试用本机 DeepSeek Harness 内置运行时；其他安装路径用 `DSH_TEST_NODE` 指定。
 

@@ -378,6 +378,29 @@ test('A-H3: index.js uses ctx.inject(["tools"]) and only logs success when regis
   assert.equal(logs2.some((l) => l.m.includes('已注册工具')), false, 'register 返回空句柄不得记录已注册工具');
   assert.ok(logs2.some((l) => l.level === 'warn' && l.m.includes('未返回有效句柄')));
   await fiber2.dispose();
+
+  // DSH 0.3+ 路径：tools.include(registry) 按 viewing scope（agent.model.current().provider）隔离工具
+  const included = [];
+  let disposedIncluded = false;
+  const root3 = new Context();
+  root3.plugin(TimerService);
+  root3.provide('llm'); root3.set('llm', { registerConfigurableProviders() {}, registerAdapter() { return () => {}; }, emitAdaptersUpdated() {} });
+  root3.provide('credentials'); root3.set('credentials', { resolve: async () => null });
+  root3.provide('webServer'); root3.set('webServer', { host: '127.0.0.1', register() { return () => {}; } });
+  root3.provide('tools'); root3.set('tools', {
+    register() { throw new Error('DSH 0.3+ 不应再走无 when 的 tools.register'); },
+    include(reg) { included.push(reg); return () => { disposedIncluded = true; }; },
+  });
+  root3.logger = { info() {}, warn() {}, error() {}, debug() {} };
+  const fiber3 = root3.plugin(plugin, { tts: { enabled: true }, modelListUrls: [] });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(included.length, 1);
+  assert.deepEqual(included[0].getAll().map((t) => t.name), ['ark_text_to_speech'], 'unscoped 视图应列出全部工具');
+  assert.deepEqual(included[0].getAll({ model: { current: () => ({ provider: 'ark-agent-plan' }) } }).map((t) => t.name), ['ark_text_to_speech']);
+  assert.deepEqual(included[0].getAll({ model: { current: () => ({ provider: 'qwen-token-plan-full' }) } }), []);
+  assert.equal(included[0].get('ark_text_to_speech', { model: { current: () => ({ provider: 'deepseek' }) } }), undefined);
+  await fiber3.dispose();
+  assert.equal(disposedIncluded, true);
 });
 
 // ── 8. A-H4 & Medium quota.js: bytepluses, expiry, exact host, atomic write, redirect:manual, dispose, cacheWrite, resetAt
@@ -917,4 +940,93 @@ test('Medium client.js: formatResetText avoids "已重置 后重置"; !mine rese
   for (const rec of effectRecords) rec?.cleanup?.();
   assert.equal(activeTimeouts.size, 0, '卸载时必须清理 400ms MutationObserver 定时器');
   assert.ok(abortedFetches >= 1, '卸载时必须 abort 在途 fetch');
+});
+
+test('DSH 0.3.0-rc.2 适配与深度审计回归：offloaded 图片、HTTPS route-guard、PTC 工具 schema、无 webServer 启动', async () => {
+  const { buildInput } = await import('../lib/content.js');
+  const { buildMultimodalRequestBody } = await import('../lib/multimodal.js');
+  const { createArkTools } = await import('../lib/ark-tools.js');
+  const { assertSupportedJsonSchema } = await import('@deepseek-ai/dsh-tools');
+
+  // 1) ImageBlock.offloaded === true 不得调用 attachments.readImage，必须投影为 input_text
+  let readCalled = 0;
+  const mockAttachments = {
+    readImage: async () => { readCalled += 1; throw new Error('offloaded image must not be read'); },
+    imageHostPath: () => '/tmp/offloaded.png',
+  };
+  const input = await buildInput(
+    {
+      messages: [
+        { role: 'developer', content: [{ type: 'tool-addition', toolName: 'foo' }] },
+        { role: 'user', content: [{ type: 'image', offloaded: true, attachment: { attachmentId: 'sha256:' + 'a'.repeat(64), mediaType: 'image/png', bytes: 100, width: 10, height: 10 } }] },
+      ],
+    },
+    { id: 'doubao-seed-2.1-pro', input: ['text', 'image'] },
+    mockAttachments,
+  );
+  assert.equal(readCalled, 0, 'offloaded 图片不得触发 readImage');
+  assert.equal(input.length, 1, '仅含 tool-addition 的 developer 消息应跳过');
+  assert.equal(input[0].role, 'user');
+  assert.equal(input[0].content[0].type, 'input_text');
+
+  // 视频参考图同样跳过 offloaded 图片
+  const vidBody = await buildMultimodalRequestBody(
+    {
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'text', text: 'a cat' },
+          { type: 'image', offloaded: true, attachment: { attachmentId: 'sha256:' + 'b'.repeat(64) } },
+        ],
+      }],
+    },
+    { id: 'doubao-seedance-2.0', transport: 'video' },
+    {},
+    mockAttachments,
+  );
+  assert.equal(readCalled, 0);
+  assert.equal(vidBody.content.length, 1);
+
+  // 2) HTTPS route-guard：监听 https: 时无端口 Host 默认 443，且拒绝 http Origin
+  assert.equal(
+    trustedRouteRequest({ headers: { host: '127.0.0.1', origin: 'https://127.0.0.1', 'sec-fetch-site': 'same-origin' } }, '127.0.0.1', 'https:').ok,
+    true,
+  );
+  assert.equal(
+    trustedRouteRequest({ headers: { host: '127.0.0.1', origin: 'http://127.0.0.1', 'sec-fetch-site': 'same-origin' } }, '127.0.0.1', 'https:').ok,
+    false,
+  );
+
+  // 3) PTC 工具参数 schema 必须通过 DSH 0.3.0-rc.2 assertSupportedJsonSchema（无 minimum/maximum）
+  const tools = createArkTools({
+    ctx: { get: () => undefined },
+    config: {
+      imageGeneration: { enabled: true, model: 'ep-img' },
+      videoGeneration: { enabled: true, model: 'ep-vid' },
+      tts: { enabled: true },
+    },
+    fetchImpl: async () => new Response('{}'),
+  });
+  assert.equal(tools.length, 3);
+  for (const tool of tools) {
+    assert.doesNotThrow(() => assertSupportedJsonSchema(tool.parameters), `${tool.name} parameters 必须通过 DSH 0.3 PTC schema 校验`);
+  }
+
+  // 4) 无 webServer（headless/CLI profile）时 LLM adapter 仍正常激活
+  const root = new Context();
+  root.plugin(TimerService);
+  let adapterRegistered = false;
+  root.provide('llm');
+  root.set('llm', {
+    registerConfigurableProviders() {},
+    registerAdapter() { adapterRegistered = true; return () => {}; },
+    emitAdaptersUpdated() {},
+  });
+  root.provide('credentials');
+  root.set('credentials', { resolve: async () => null });
+  root.logger = { info() {}, warn() {}, error() {}, debug() {} };
+  const fiber = root.plugin(plugin, { modelListUrls: [] });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(adapterRegistered, true, '缺少 webServer 时仍必须注册 LLM adapter');
+  await fiber.dispose();
 });

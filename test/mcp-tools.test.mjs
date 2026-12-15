@@ -621,6 +621,8 @@ console.log('✔ A1: 空 prompt 在打 API 前被拒');
   const inserted = [];
   const registryStub = {
     ctx: {},
+    read: (fn) => fn(),
+    ownLayer: () => undefined,
     layers: { effect: (_ctx, fn) => { fn({ tools: { insert: (name) => { inserted.push(name); } } }); return () => {}; } },
   };
   const tools = createArkTools({
