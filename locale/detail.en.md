@@ -1,4 +1,4 @@
 - **Model access**: Automatically syncs Volcengine Ark Agent Plan models with chat, image, video, speech synthesis, audio input, and configurable thinking effort.
 - **Built-in & MCP tools**: Supports Ark server-side web search, code interpreter, and external HTTPS MCP servers.
 - **Optional standalone tools**: Opt-in Ark v3 image generation, video generation, and Doubao TTS tools.
-- **Live quota panel**: Displays 5-hour, weekly, and monthly quota usage, remaining balance, and reset countdown in the composer bar.
+- **Live quota panel**: Displays 5-hour, weekly, and monthly quota usage, remaining balance, and reset countdown; cookie-free via Volcengine OAuth or AK/SK.

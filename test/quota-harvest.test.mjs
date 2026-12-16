@@ -1,144 +1,258 @@
 /**
- * 收割时机竞态回归（2026-11-16 用户报障：能获取到 Cookie 时仍反复弹登录页/取数失败）。
- *
- * 实测根因：火山控制台页面加载早期 AccountID + csrfToken 已写入，但 HttpOnly 会话
- * cookie（digest/userInfo）尚未下发。harvestConsoleCookie 只以 AccountID 为登录判据，
- * 于是早期收割返回「非 null 但不完整」的 Cookie → #harvestForStore 不再重试 →
- * saveStoredCookie 存下坏 Cookie → Node 直连 401 NotLogin → 页面内取数同样 401 →
- * 失败 → 用户再点「更新凭据」又开一个标签。页面完全 settled 后收割才拿到可用 Cookie。
- *
- * 修后契约：收割到的 Cookie 必须**真的能取到额度**才算数；取不到（COOKIE_EXPIRED）
- * 就等页面 settle 后重收割，直到拿到可用 Cookie 才落盘。绝不保存一份取数失败的 Cookie。
- *
- * 全注入：假桥（cookie  jar 随收割次数从「不完整」过渡到「完整」，模拟页面 settle）+
- * 内容感知假 fetch（含 digest → 200；缺 digest → NotLogin）+ 临时 DSH_HOME。
- *
- * 跑法：ELECTRON_RUN_AS_NODE=1 "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness" \
- *   --import ./test/runtime.mjs --test ./test/quota-harvest.test.mjs
+ * 火山方舟免 Cookie / 免 dsh-chrome-bridge 额度鉴权端到端回归测试：
+ *   1) Volcengine Signature V4 签名（永久 AK/SK 与 STS X-Security-Token）；
+ *   2) 官方 OAuth 2.0 PKCE 完整回环回调流程（防 state 伪造、换 STS、0600 原子落盘、自动触发刷新）；
+ *   3) OAuth STS 过期或接口报 SecurityTokenExpired 时自动用 refresh_token 静默续期并重试；
+ *   4) 静态 AK/SK 优先级高于 OAuth，全程零浏览器直连 GetAFPUsage / GetPersonalPlan。
  */
-import test from 'node:test';
-import { after } from 'node:test';
-import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import net from 'node:net';
-import path from 'node:path';
+import test from "node:test";
+import { after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 
-const TMP = fs.mkdtempSync('/tmp/ark-quota-harvest-');
-const HOME = path.join(TMP, 'home'); fs.mkdirSync(HOME, { mode: 0o700 });
-const BRIDGE = path.join(TMP, 'bridge'); fs.mkdirSync(BRIDGE, { mode: 0o700 });
-const SOCK = path.join(BRIDGE, 'fake.sock');
+const TMP = fs.mkdtempSync("/tmp/ark-volc-oauth-");
+const HOME = path.join(TMP, "home");
+fs.mkdirSync(HOME, { mode: 0o700 });
 process.env.DSH_HOME = HOME;
-process.env.DSH_BRIDGE_DIR = BRIDGE;
-process.env.DSH_BRIDGE_SOCK = SOCK;
-process.env.DSH_BRIDGE_TOKEN = path.join(BRIDGE, 'token');
-fs.writeFileSync(process.env.DSH_BRIDGE_TOKEN, `faketoken\n${SOCK}\n`, { mode: 0o600 });
 
-const { ArkQuota, loadStoredCookie } = await import('../lib/quota.js');
+const {
+  signVolcRequest,
+  VolcOAuthAuth,
+  loadOAuthSession,
+  saveOAuthSession,
+  clearOAuthSession,
+  oauthStorePath,
+  VOLC_OAUTH_CLIENT_ID,
+} = await import("../lib/volc-auth.js");
+const { ArkQuota } = await import("../lib/quota.js");
 
-const USAGE = { PlanType: 'medium', AFPFiveHour: { Quota: 10000, Used: 1, ResetTime: Date.now() + 3600_000 } };
-const INCOMPLETE = [
-  { name: 'AccountID', value: 'acct', domain: 'console.volcengine.com' },
-  { name: 'csrfToken', value: 'csrf', domain: 'console.volcengine.com' },
-];
-const COMPLETE = [
-  ...INCOMPLETE,
-  { name: 'digest', value: 'd'.repeat(64), domain: '.volcengine.com' },
-  { name: 'userInfo', value: 'u'.repeat(64), domain: '.volcengine.com' },
-];
+after(() => { fs.rmSync(TMP, { recursive: true, force: true }); });
 
-// 假桥状态：getCookiesCalls 计数；settleAfter 次收割后 jar 才完整（模拟页面加载）。
-let getCookiesCalls = 0;
-let settleAfter = 2;          // 前 2 次收割拿到不完整 jar，第 3 次起完整
-let loggedIn = true;          // false → jar 永远没有 AccountID（真未登录）
-let inPageStatus = 401;       // 页面内取数默认也失败（早期浏览器 jar 同样缺 digest）
-const ops = [];
-let nextTab = 500;
-const liveTabs = new Map();
-
-const server = net.createServer((sock) => {
-  let acc = '';
-  sock.on('data', async (chunk) => {
-    acc += chunk;
-    const at = acc.indexOf('\n'); if (at < 0) return;
-    const req = JSON.parse(acc.slice(0, at)); acc = acc.slice(at + 1);
-    ops.push({ op: req.op, args: req.args });
-    const reply = (result) => sock.write(JSON.stringify({ ok: true, result }) + '\n');
-    const fail = (error) => sock.write(JSON.stringify({ ok: false, error }) + '\n');
-    if (req.op === 'tabs') return reply([...liveTabs.entries()].map(([id, t]) => ({ id, ...t })));
-    if (req.op === 'open') { const id = nextTab++; liveTabs.set(id, { url: 'https://console.volcengine.com/ark', agentWindow: true }); return reply({ tabId: id }); }
-    if (req.op === 'close') { liveTabs.delete(Number(req.args.tabId)); return reply({}); }
-    if (req.op === 'detach') return reply({});
-    if (req.op === 'cdp') {
-      if (!liveTabs.has(Number(req.args.tabId))) return fail('tab closed');
-      const method = req.args.method;
-      if (method === 'Runtime.evaluate') {
-        const expr = String(req.args.params?.expression ?? '');
-        if (expr.includes('readyState')) return reply({ result: { result: { value: JSON.stringify({ ready: 'complete', url: 'https://console.volcengine.com/x', host: 'console.volcengine.com' }) } } });
-        // 页面内同源取数：早期 session 未就绪 → NotLogin（与 Node 直连一致）。
-        const body = inPageStatus === 200 ? { Result: USAGE } : { ResponseMetadata: { Error: { Code: 'NotLogin', Message: 'Not logged in' } } };
-        return reply({ result: { result: { value: JSON.stringify({ status: inPageStatus, body: JSON.stringify(body) }) } } });
-      }
-      // Network.getCookies / Storage.getCookies
-      getCookiesCalls += 1;
-      let jar;
-      if (!loggedIn) jar = [{ name: 'csrfToken', value: 'csrf', domain: 'console.volcengine.com' }];
-      else jar = getCookiesCalls > settleAfter ? COMPLETE : INCOMPLETE;
-      return reply({ result: { result: { cookies: jar } } });
-    }
-    return fail('unknown op');
+test("signVolcRequest produces deterministic Volcengine V4 HMAC-SHA256 signature with and without STS token", () => {
+  const fixedNow = new Date("2026-12-16T12:00:00.000Z");
+  const base = signVolcRequest({
+    accessKeyId: "AKLT-unit",
+    secretAccessKey: "SK-unit",
+    method: "POST",
+    host: "ark.cn-beijing.volcengineapi.com",
+    query: { Version: "2024-01-01", Action: "GetAFPUsage" },
+    body: "{}",
+    now: fixedNow,
   });
-});
-await new Promise((r) => server.listen(SOCK, r));
-fs.chmodSync(SOCK, 0o600);
+  assert.equal(base.url, "https://ark.cn-beijing.volcengineapi.com/?Action=GetAFPUsage&Version=2024-01-01");
+  assert.equal(base.xDate, "20261216T120000Z");
+  assert.match(base.authorization, /^HMAC-SHA256 Credential=AKLT-unit\/20261216\/cn-beijing\/ark\/request, SignedHeaders=content-type;host;x-content-sha256;x-date, Signature=[a-f0-9]{64}$/);
+  assert.equal(base.headers["x-security-token"], undefined);
 
-// 内容感知假 fetch：Cookie 含 digest → 成功；否则 NotLogin（→ COOKIE_EXPIRED）。
-const fetchImpl = async (_url, opts = {}) => {
-  const cookie = String(opts.headers?.cookie ?? '');
-  if (cookie.includes('digest=')) return new Response(JSON.stringify({ Result: USAGE }), { status: 200 });
-  return new Response(JSON.stringify({ ResponseMetadata: { Error: { Code: 'NotLogin', Message: 'Not logged in' } } }), { status: 200 });
-};
-const logger = { info() {}, warn() {}, debug() {} };
-const cookieFile = path.join(HOME, '.ark-plan-console-cookie.json');
-const reset = ({ settle = 2, logged = true, inPage = 401 } = {}) => {
-  ops.length = 0; liveTabs.clear(); nextTab = 500;
-  getCookiesCalls = 0; settleAfter = settle; loggedIn = logged; inPageStatus = inPage;
-  fs.rmSync(cookieFile, { force: true });
-};
-after(() => { server.close(); fs.rmSync(TMP, { recursive: true, force: true }); });
-
-test('早期收割不完整：必须重试到拿到可用 Cookie 才落盘并成功（修前存坏 Cookie 后失败）', async () => {
-  reset({ settle: 2, inPage: 401 });
-  const quota = new ArkQuota({ fetchImpl, logger, ttlMs: 60_000 });
-  const result = await quota.refresh({ force: true, allowBrowser: true });
-  assert.equal(result.ok, true, `应重试收割直到成功，实际 error=${result.error}`);
-  assert.ok(getCookiesCalls >= 2, `不完整收割应触发重收割，实际 getCookies 仅 ${getCookiesCalls} 次`);
-  const saved = loadStoredCookie();
-  assert.ok(saved, '成功后应落盘 Cookie');
-  assert.match(saved.cookie, /digest=/, '落盘的必须是含会话 digest 的可用 Cookie，而非 AccountID-only 的坏 Cookie');
+  const withSts = signVolcRequest({
+    accessKeyId: "AKTP-sts",
+    secretAccessKey: "SK-sts",
+    sessionToken: "STS-token-123",
+    method: "POST",
+    host: "ark.cn-beijing.volcengineapi.com",
+    query: { Action: "GetAFPUsage", Version: "2024-01-01" },
+    body: "{}",
+    now: fixedNow,
+  });
+  assert.equal(withSts.headers["x-security-token"], "STS-token-123");
+  assert.match(withSts.authorization, /SignedHeaders=content-type;host;x-content-sha256;x-date;x-security-token/);
 });
 
-test('页面 settle 慢（多次不完整）仍在重试上限内自愈', async () => {
-  reset({ settle: 3, inPage: 401 });
-  const quota = new ArkQuota({ fetchImpl, logger, ttlMs: 60_000 });
-  const result = await quota.refresh({ force: true, allowBrowser: true });
-  assert.equal(result.ok, true, `settle 较慢也应自愈，实际 error=${result.error}`);
-  assert.match(loadStoredCookie().cookie, /digest=/);
+test("VolcOAuthAuth executes full PKCE loopback flow, rejects wrong state, persists 0600, and syncs quota", async () => {
+  const storeFile = path.join(HOME, "oauth-flow.json");
+  let openedUrl = null;
+  let tokenExchangeBody = null;
+  let quotaCalls = 0;
+
+  const mockFetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes("/authorize/oauth/token")) {
+      tokenExchangeBody = new URLSearchParams(String(init.body ?? ""));
+      return new Response(JSON.stringify({
+        access_token: JSON.stringify({
+          access_key_id: "AKTP-oauth-1",
+          secret_access_key: "SK-oauth-1",
+          session_token: "STS-oauth-1",
+        }),
+        refresh_token: "RT-oauth-1",
+        expires_in: 3600,
+        token_type: "Bearer",
+      }), { status: 200 });
+    }
+    if (u.includes("Action=GetAFPUsage")) {
+      quotaCalls += 1;
+      assert.equal(init.headers["x-security-token"], "STS-oauth-1");
+      assert.match(String(init.headers.authorization), /^HMAC-SHA256 Credential=AKTP-oauth-1\//);
+      return new Response(JSON.stringify({
+        Result: {
+          PlanType: "medium",
+          AFPFiveHour: { Quota: "10000", Used: "2500", ResetTime: Date.now() + 3600_000 },
+        },
+      }), { status: 200 });
+    }
+    throw new Error(`unexpected fetch: ${u}`);
+  };
+
+  let authorizedPromiseResolve;
+  const authorizedPromise = new Promise((r) => { authorizedPromiseResolve = r; });
+
+  const oauth = new VolcOAuthAuth({
+    fetchImpl: mockFetch,
+    storeFile,
+    openBrowser: async (url) => { openedUrl = url; return true; },
+    onSuccess: async () => {
+      const res = await quota.refresh({ force: true, bypassBackoff: true });
+      authorizedPromiseResolve(res);
+    },
+  });
+  const quota = new ArkQuota({ fetchImpl: mockFetch, oauth, ttlMs: 60_000 });
+
+  try {
+    const started = await oauth.start({ openBrowser: true });
+    assert.equal(started.ok, true);
+    assert.equal(started.state, "waiting");
+    assert.ok(openedUrl && openedUrl.startsWith("https://signin.volcengine.com/authorize/oauth/authorize?"));
+    const authParsed = new URL(openedUrl);
+    assert.equal(authParsed.searchParams.get("client_id"), VOLC_OAUTH_CLIENT_ID);
+    assert.equal(authParsed.searchParams.get("code_challenge_method"), "S256");
+    const redirectUri = authParsed.searchParams.get("redirect_uri");
+    const state = authParsed.searchParams.get("state");
+    assert.match(redirectUri, /^http:\/\/127\.0\.0\.1:\d+\/oauth\/callback$/);
+
+    // 伪造 state 必须被 400 拒绝且会话保持等待。
+    const badRes = await fetch(`${redirectUri}?code=fake&state=wrong-state`);
+    assert.equal(badRes.status, 400);
+    assert.equal(oauth.state().state, "waiting");
+
+    // 正确 state + code 完成授权。
+    const okRes = await fetch(`${redirectUri}?code=valid-auth-code&state=${encodeURIComponent(state)}`);
+    assert.equal(okRes.status, 200);
+
+    const synced = await authorizedPromise;
+    assert.equal(synced.ok, true);
+    assert.equal(quotaCalls, 1);
+    assert.equal(tokenExchangeBody.get("grant_type"), "authorization_code");
+    assert.equal(tokenExchangeBody.get("code"), "valid-auth-code");
+    assert.ok(tokenExchangeBody.get("code_verifier"));
+
+    // 校验 0600 原子落盘与内容
+    const stat = fs.statSync(storeFile);
+    assert.equal(stat.mode & 0o777, 0o600);
+    const saved = loadOAuthSession(storeFile);
+    assert.equal(saved.accessKeyId, "AKTP-oauth-1");
+    assert.equal(saved.refreshToken, "RT-oauth-1");
+    assert.equal(quota.peek().planType, "medium");
+    assert.equal(quota.peek().windows[0].used, 2500);
+  } finally {
+    quota.dispose();
+    oauth.dispose();
+  }
 });
 
-test('首次收割即完整：一次成功，不多余重试', async () => {
-  reset({ settle: 0, inPage: 401 });
-  const quota = new ArkQuota({ fetchImpl, logger, ttlMs: 60_000 });
-  const result = await quota.refresh({ force: true, allowBrowser: true });
-  assert.equal(result.ok, true, `error=${result.error}`);
-  assert.equal(getCookiesCalls, 1, '完整 Cookie 一次收割即可，不应多余重试');
-  assert.match(loadStoredCookie().cookie, /digest=/);
+test("ArkQuota auto-refreshes expired OAuth STS via refresh_token and retries OpenAPI once", async () => {
+  const storeFile = path.join(HOME, "oauth-refresh.json");
+  clearOAuthSession(storeFile);
+  saveOAuthSession({
+    clientId: VOLC_OAUTH_CLIENT_ID,
+    scope: "Console:All:All",
+    endpoint: "https://signin.volcengine.com",
+    accessKeyId: "AKTP-old",
+    secretAccessKey: "SK-old",
+    sessionToken: "STS-old",
+    refreshToken: "RT-valid",
+    expiresAt: Date.now() + 3600_000, // 本地以为未过期，但服务端提前吊销
+  }, storeFile);
+
+  let refreshCount = 0;
+  let usageCount = 0;
+  const mockFetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes("/authorize/oauth/token")) {
+      refreshCount += 1;
+      const body = new URLSearchParams(String(init.body ?? ""));
+      assert.equal(body.get("grant_type"), "refresh_token");
+      assert.equal(body.get("refresh_token"), "RT-valid");
+      return new Response(JSON.stringify({
+        access_token: JSON.stringify({
+          access_key_id: "AKTP-new",
+          secret_access_key: "SK-new",
+          session_token: "STS-new",
+        }),
+        refresh_token: "RT-new",
+        expires_in: 7200,
+      }), { status: 200 });
+    }
+    if (u.includes("Action=GetAFPUsage")) {
+      usageCount += 1;
+      if (init.headers["x-security-token"] === "STS-old") {
+        return new Response(JSON.stringify({
+          ResponseMetadata: { Error: { Code: "SecurityTokenExpired", Message: "expired" } },
+        }), { status: 401 });
+      }
+      assert.equal(init.headers["x-security-token"], "STS-new");
+      return new Response(JSON.stringify({
+        Result: {
+          AFPFiveHour: { Quota: "5000", Used: "500", ResetTime: Date.now() + 3600_000 },
+        },
+      }), { status: 200 });
+    }
+    if (u.includes("Action=GetPersonalPlan")) {
+      return new Response(JSON.stringify({ Result: { PlanType: "Large", Status: "Running" } }), { status: 200 });
+    }
+    throw new Error(`unexpected: ${u}`);
+  };
+
+  const oauth = new VolcOAuthAuth({ fetchImpl: mockFetch, storeFile });
+  const quota = new ArkQuota({ fetchImpl: mockFetch, oauth, ttlMs: 60_000 });
+  try {
+    const res = await quota.refresh({ force: true });
+    assert.equal(res.ok, true, `应自动续期并重试成功，实际 error=${res.error}`);
+    assert.equal(refreshCount, 1);
+    assert.equal(usageCount, 2);
+    assert.equal(res.data.planType, "Large", "GetAFPUsage 缺 PlanType 时应通过 GetPersonalPlan 补齐");
+    assert.equal(loadOAuthSession(storeFile).refreshToken, "RT-new");
+  } finally {
+    quota.dispose();
+    oauth.dispose();
+  }
 });
 
-test('真未登录（jar 无 AccountID）：报未登录、不落盘坏 Cookie', async () => {
-  reset({ logged: false, inPage: 401 });
-  const quota = new ArkQuota({ fetchImpl, logger, ttlMs: 60_000 });
-  const result = await quota.refresh({ force: true, allowBrowser: true });
-  assert.equal(result.ok, false, '真未登录应失败');
-  assert.match(result.error, /未登录|登录/, `应提示未登录，实际 ${result.error}`);
-  assert.equal(loadStoredCookie(), null, '未登录不得落盘任何 Cookie');
+test("Static AK/SK takes priority over OAuth and works completely headless without browser or cookies", async () => {
+  const storeFile = oauthStorePath();
+  clearOAuthSession(storeFile);
+  let seenHeaders = null;
+  const mockFetch = async (url, init = {}) => {
+    seenHeaders = init.headers;
+    assert.match(String(url), /ark\.cn-beijing\.volcengineapi\.com\/\?Action=GetAFPUsage&Version=2024-01-01/);
+    return new Response(JSON.stringify({
+      Result: {
+        PlanType: "Max",
+        AFPFiveHour: { Quota: "50000", Used: "1200", ResetTime: Date.now() + 3600_000 },
+      },
+    }), { status: 200 });
+  };
+  const fakeCtx = {
+    credentials: {
+      resolve: async (ref) => {
+        if (String(ref).includes("VOLCENGINE_ACCESS_KEY_ID")) return { value: "AKLT-static" };
+        if (String(ref).includes("VOLCENGINE_SECRET_ACCESS_KEY")) return { value: "SK-static" };
+        return null;
+      },
+    },
+  };
+  const quota = new ArkQuota({ ctx: fakeCtx, fetchImpl: mockFetch, ttlMs: 60_000 });
+  try {
+    assert.equal(await quota.hasCredentials(), true);
+    const res = await quota.refresh({ force: true });
+    assert.equal(res.ok, true);
+    assert.equal(res.data.planType, "Max");
+    assert.equal(seenHeaders.cookie, undefined, "绝不发送任何 Cookie 请求头");
+    assert.equal(seenHeaders["x-security-token"], undefined, "静态 AK/SK 不带 STS 头");
+    assert.match(seenHeaders.authorization, /^HMAC-SHA256 Credential=AKLT-static\//);
+    const auth = await quota.authState();
+    assert.equal(auth.mode, "aksk");
+  } finally {
+    quota.dispose();
+  }
 });

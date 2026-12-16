@@ -17,7 +17,7 @@
 - **双协议与深度思考控制**：主流模型走 Responses API，Kimi K2.7 Code 走 Chat Completions；按模型契约精确控制思考档位（`off` / `low` / `medium` / `high` / `max`），兼容 DSH 0.3 `developer` 消息、沙箱 `offloaded` 图片路径映射与历史助手图片文本投影。
 - **内置工具与外部 MCP 集成**：支持服务端内置工具（`web_search`、`code_interpreter`、`web_extractor`）以及通过 `mcpServers` 声明外部 HTTPS MCP 服务（支持 `${credential:REF}` 凭据模板单遍展开与私网/DNS SSRF 防护）。
 - **原生多模态与按需隔离本地工具**：支持 Seedream 生图、Seedance 生视频（支持首帧/参考图）、Seed3D、Embedding、TTS 与 ASR 语音转写，并可选启用 `ark_generate_image`、`ark_generate_video`、`ark_text_to_speech` 本地工具（DSH 0.3 通过 `tools.include` 按当前会话 provider 实时隔离，兼容 PTC schema）。
-- **实时 AFP 额度徽标与面板**：输入框旁展示 5 小时窗口用量，点击查看 5h / 周 / 月三窗口余量与倒计时；同步间隔内按模型单价本地实时估账，首次收割 Cookie 后启动与定时均走纯 Node 同步，全程无需启动 Chrome；无 `webServer` 的 headless/CLI/ACP profile 亦可正常激活。
+- **实时 AFP 额度徽标与面板**：输入框旁展示 5 小时窗口用量，点击查看 5h / 周 / 月三窗口余量与倒计时；同步间隔内按模型单价本地实时估账，额度直连火山官方 OpenAPI（一键 OAuth 授权或 AK/SK，全程免 Cookie、无需 Chrome）；无 `webServer` 的 headless/CLI/ACP profile 亦可正常激活。
 - **稳定与安全**：可配置空闲超时（单定时器惰性重排）与重试策略（含 `STREAM_CLOSED`）、支持 HTTP/HTTPS 出站代理（自动绕过回环与 `NO_PROXY`）、内置 HTTPS/TLS 路由守卫、SSRF/逐跳 DNS/凭据脱敏防护。
 
 ### English Overview
@@ -28,7 +28,7 @@ A full-featured **Volcengine Ark Agent Plan** provider plugin for **DeepSeek Har
 - **Dual Transport & Thinking-Effort Control**: Routes most models via the Responses API and Kimi K2.7 Code via Chat Completions, with per-model thinking-effort controls (`off` / `low` / `medium` / `high` / `max`), DSH 0.3 `developer` messages, sandboxed `offloaded` image path mapping, and assistant image projection.
 - **Server-Side Harness & External MCP**: Declares built-in server tools (`web_search`, `code_interpreter`, `web_extractor`) and external HTTPS MCP servers (`mcpServers`) with per-request `${credential:REF}` template expansion.
 - **Native Multimodal & Provider-Isolated Local Tools**: Supports Seedream (image), Seedance (video with reference images), Seed3D, embeddings, TTS, and ASR (`doubao-seed-asr-2.0`), plus opt-in local tools (`ark_generate_image`, `ark_generate_video`, `ark_text_to_speech`) scoped to the active provider via DSH 0.3 `tools.include` and PTC-compatible schemas.
-- **Real-Time AFP Quota Badge & Panel**: Shows 5-hour window usage in the composer and 5h / weekly / monthly balances with live countdowns; ticks locally via per-model AFP pricing between console syncs, refreshes pure-Node on startup and schedule after initial cookie bootstrap (Chrome-free), and activates cleanly on headless/CLI/ACP profiles without `webServer`.
+- **Real-Time AFP Quota Badge & Panel**: Shows 5-hour window usage in the composer and 5h / weekly / monthly balances with live countdowns; ticks locally via per-model AFP pricing between console syncs, and syncs straight from Volcengine's official OpenAPI (one-click OAuth or AK/SK — completely cookie-free and Chrome-free), activating cleanly on headless/CLI/ACP profiles without `webServer`.
 - **Resilience & Security**: Configurable idle timeout and retry policy (including `STREAM_CLOSED`), HTTP/HTTPS outbound proxy with loopback & `NO_PROXY` bypass, HTTPS-aware route guard, and built-in SSRF, per-hop DNS, and credential-redaction guards.
 
 **Quick Install / 快速安装**: Paste `dsh-ark-agent-plan` in the DSH **Plugins** page (works directly via npm / npmmirror without Git), or run `dsh plugin --profile desktop add dsh-ark-agent-plan`.
@@ -70,16 +70,15 @@ or ask a DSH agent to call `plugin_manager` → `install_bundle` with the clone'
 ## 前置条件与平台支持 / Prerequisites
 
 - **DSH 版本**：兼容 DeepSeek Harness **0.2.x / 0.3.x**（已针对 **0.3.0-rc.3** 开发与验证）；`engines.dsh` 与 `@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-credentials` peer 依赖范围为 `>=0.2.1-rc.5 <0.4.0-0`，`webServer` 与 `tools` 均为可选依赖（headless/CLI/ACP profile 亦可正常激活）。
-- **账号**：需要火山引擎 Ark **Agent Plan** 订阅，并在 Settings → Models 配置凭据引用
+- **账号**：需要火山引擎 Ark **Agent Plan** 订阅，并在插件页或 Settings → Models 配置凭据引用
   `ARK_AGENT_PLAN_CN_API_KEY`；缺失时请求报 `MISSING_CREDENTIAL`。
-- **额度面板前置**：首次凭据 bootstrap 依赖第三方插件
-  [dsh-chrome-bridge](https://github.com/OrderG-X/dsh-chrome-bridge) 及其 Chrome 扩展
-  （收割控制台 Cookie）。未安装时面板提示「浏览器桥不可用」，**聊天功能不受影响**；
-  收割成功并落盘（`~/.dsh/.ark-plan-console-cookie.json`，0600）后，刷新不再需要 Chrome。
-- **网络/代理**：大陆网络直连 `console.volcengine.com` 会被 TLS 重置（额度面板报
-  `fetch failed`）；Node 的 `fetch` 不读系统代理，需配置 `proxy` 或 `HTTPS_PROXY`，见下文专节。
-- **平台**：聊天、动态目录、代理支持跨平台（macOS/Windows/Linux）；额度收割经
-  dsh-chrome-bridge 的 Unix socket / Windows named pipe，各平台一致。
+- **额度面板免 Cookie 鉴权（彻底摆脱 `dsh-chrome-bridge`）**：
+  - 推理 API Key 无法访问管控面额度接口，本插件直连火山方舟官方 OpenAPI `GetAFPUsage` / `GetPersonalPlan`（Volcengine Signature V4 签名），提供两种**免 Cookie、零扩展**鉴权方式：
+    1. **一键 OAuth 授权（推荐）**：点额度面板「🔑 授权登录」，使用系统默认浏览器完成火山官方 OAuth 2.0 PKCE 授权（`signin.volcengine.com`，与 `volcengine-cli` / `ark-cli` 同源）；回调落盘至 `~/.dsh/.ark-plan-oauth.json`（`0600`），通过 `refresh_token` 自动静默续期 STS，**无需 Chrome、无需 `dsh-chrome-bridge`、无需 Cookie**；
+    2. **AK/SK 无头直连**：在插件详情页凭据窗口或 DSH 凭据库配置可选的 `VOLCENGINE_ACCESS_KEY_ID` + `VOLCENGINE_SECRET_ACCESS_KEY`（支持只读最小权限 IAM 子账号），全程零浏览器直接查询额度。
+  - 未配置额度鉴权时聊天与工具功能完全不受影响。
+- **网络/代理**：如直连受限可配置 `proxy` 或 `HTTPS_PROXY`，见下文专节。
+- **平台**：全功能（含 OAuth 授权、AK/SK 直连、动态目录、多模态与代理）完整支持跨平台（macOS / Windows / Linux）。
 
 ## Features
 
@@ -91,13 +90,11 @@ or ask a DSH agent to call `plugin_manager` → `install_bundle` with the clone'
   Alias and dated ids are folded into one entry per model (`deepseek-v4.1-flash` ≡ `deepseek-v4-1-flash-261017`, `glm-5.4` ≡ `glm-5-4-261123`), preferring the friendly alias. Successful snapshots persist atomically (`0600`) to `~/.dsh/.ark-plan-catalog-cache.json` for instant restart recovery; empty/failed refreshes keep the last good catalog.
 - **Thinking-effort control** per model contract (`off/low/high/max` on V4.1 Flash, five tiers on V4 Pro/Flash, no-off on GLM/Kimi), including the explicit `thinking.type` toggle the gateway requires for V4.1 Flash / Seed 2.1 Turbo.
 - **Harness capabilities**: server-side built-in tools declared through the Responses `tools` array — `web_search`, `code_interpreter`, `web_extractor` (verified to produce `web_search_call` items). Activity is rendered into the transcript as Markdown.
-- **Quota badge & panel** (ChatGPT-style): the composer shows `Medium · 66.8%` — that figure is the **5-hour window's** used percentage (not the busiest of the three windows), matching what users watch while a session is running; clicking opens a panel with the 5-hour / weekly / monthly Agent Plan AFP quotas — remaining vs total, percent used, and a live reset countdown. Data comes from the console's `GetAgentPlanAFPUsage` endpoint, which the plan API key cannot reach (401).
+- **Quota badge & panel** (ChatGPT-style): the composer shows `Medium · 66.8%` — that figure is the **5-hour window's** used percentage (not the busiest of the three windows), matching what users watch while a session is running; clicking opens a panel with the 5-hour / weekly / monthly Agent Plan AFP quotas — remaining vs total, percent used, and a live reset countdown. Data comes directly from Volcengine Ark's official OpenAPI (`GetAFPUsage` / `GetPersonalPlan` on `ark.cn-beijing.volcengineapi.com`, signed with Volcengine Signature V4).
 
-  **Between syncs, the numbers tick locally:** every completed inference is priced through a per-model AFP table (`lib/pricing.js`) and added to a local ledger, so the panel's percent-used updates in real time as you chat — marked with an "estimate" hint. Each successful console sync replaces the estimate with the authoritative value, wiping drift.
+  **Between syncs, the numbers tick locally:** every completed inference is priced through a per-model AFP table (`lib/pricing.js`) and added to a local ledger, so the panel's percent-used updates in real time as you chat — marked with an "estimate" hint. Each successful OpenAPI sync replaces the estimate with the authoritative value, wiping drift.
 
-  **Temporary tabs clean themselves up:** any console tab the plugin opens lives in the bridge's agent window and is closed the moment the harvest finishes — including strays left by earlier runs, so repeated refreshes can never pile tabs up. A failure backoff (1 min doubling to 30 min) stops it from reopening tabs while the console login is invalid.
-
-  **Credential bootstrap, then Chrome-free:** the first fetch harvests the console's full cookie jar (including the HttpOnly `digest` / `userInfo` tickets) through the `dsh-chrome-bridge` CDP channel, persists it to `~/.dsh/.ark-plan-console-cookie.json` (mode 0600), and from then on every refresh is a plain `fetch` from Node — **Chrome does not need to be running**, and no console tab has to stay open. Only when the stored cookie expires does the panel ask for a one-click re-harvest (`POST /ark-agent-plan/quota/login`). Host routes: `GET /ark-agent-plan/quota` (5 min cache), `POST /ark-agent-plan/quota/refresh`, `POST /ark-agent-plan/quota/login`.
+  **Completely Chrome-bridge-free & cookie-free:** supports both (1) one-click official **Volcengine OAuth 2.0 PKCE** sign-in via your system default browser (`signin.volcengine.com` → local ephemeral `127.0.0.1:<port>/oauth/callback`, persisted to `~/.dsh/.ark-plan-oauth.json` with mode `0600` and auto-renewed via `refresh_token`), and (2) headless static **AccessKey (`VOLCENGINE_ACCESS_KEY_ID` / `VOLCENGINE_SECRET_ACCESS_KEY`)** configured directly in the plugin settings page. Host routes: `GET /ark-agent-plan/quota` (5 min cache), `POST /ark-agent-plan/quota/refresh`, `POST /ark-agent-plan/quota/login`, `POST /ark-agent-plan/quota/login/cancel`, `POST /ark-agent-plan/quota/logout`.
 - Dual transport: Responses for most models, Chat Completions for Kimi K2.7 Code, plus dedicated endpoints for multimodal models (Images, Video, Audio, Embeddings).
 - Credentials resolved per request via the DSH credential service (`ARK_AGENT_PLAN_CN_API_KEY` first, then common aliases), so key changes need no restart.
 - **MCP server integration**: declare external MCP servers via `mcpServers` config — they are injected into the Responses API `tools` array as `{ type: "mcp", server_url, ... }` declarations. Ark's server-side agent calls these MCP tools on behalf of the model, alongside built-in tools (web_search etc.) and DSH local function tools. `server_url` must be **https and not a private/loopback address** (unsafe entries are dropped with a warning); only whitelisted optional fields (`allowed_tools`, `require_approval`) pass through. Header values support **`${credential:REF}` templates**, expanded through the DSH credential service before every request — an unresolvable ref fails the request instead of silently sending the literal template to Ark.
@@ -121,6 +118,7 @@ or ask a DSH agent to call `plugin_manager` → `install_bundle` with the clone'
 | `modelListUrls` | Override the official documentation URLs used as the candidate pool. |
 | `catalogRefreshMinutes` | Probe interval (default 30). |
 | `quotaRefreshMinutes` | Quota cache TTL & pure-Node background refresh interval in minutes (default 5). |
+| `accessKeyIdEnv` / `accessKeySecretEnv` | Credential refs for the optional Volcengine AccessKey pair (default `VOLCENGINE_ACCESS_KEY_ID` / `VOLCENGINE_SECRET_ACCESS_KEY`). Enables headless cookie-free quota sync via official OpenAPI; when unset, use the panel's one-click Volcengine OAuth sign-in. |
 | `requestTimeoutMs` | Idle timeout in ms (resets on every incoming chunk; default `120000`, min `1000`). |
 | `retryPolicy` | Retry policy forwarded to host `llm-retry` (default `maxRetries: 2`, includes `STREAM_CLOSED`). |
 | `promptCacheKey` | Send a session-derived anonymized `prompt_cache_key` to improve prefix KV cache hit rate; routes rejecting the field auto-fallback silently (default `true`). |
@@ -143,17 +141,19 @@ or ask a DSH agent to call `plugin_manager` → `install_bundle` with the clone'
 
 ## 额度面板显示 `fetch failed` 怎么办
 
-`console.volcengine.com` 在**没有可用代理**的网络环境下会直接重置 TLS 握手
-（实测 2026-11-09：直连与 curl 走系统代理都是 `SSL_ERROR_SYSCALL`，而同域的
-`api.volcengine.com` 正常），面板因此报 `fetch failed`。这与插件凭据无关——
-若凭据过期，插件会明确提示 `COOKIE_EXPIRED` / 「更新凭据」，而不是 `fetch failed`。
+额度同步直连火山官方 OpenAPI（`ark.cn-beijing.volcengineapi.com`），OAuth 授权页在
+`signin.volcengine.com`。这类火山域名在**没有可用代理**的网络环境下可能直接重置 TLS 握手
+（实测 2026-11-09：`console.volcengine.com` 直连与 curl 走系统代理都是 `SSL_ERROR_SYSCALL`，
+而同域的 `api.volcengine.com` 正常），面板因此报 `fetch failed`。这与插件凭据无关——
+若授权过期或 AK/SK 无效，插件会明确提示「重新授权」/ 更新凭据，而不是 `fetch failed`
+（OAuth 临时 STS 过期会先用 `refresh_token` 静默续期重试一次）。
 
 关键点：**Node 的 `fetch` 默认不读系统代理设置**，所以即使你的系统代理（如
 `127.0.0.1:7897`）是通的，插件也不会自动走它。解决方式二选一：
 
 - 让插件识别代理：设置配置项 `proxy`，或在启动 DSH 前设置环境变量
   `HTTPS_PROXY=http://127.0.0.1:7897`（其他端口按实际填写）。
-- 修正网络：切换可用代理节点，或把 `console.volcengine.com` 加进直连规则。
+- 修正网络：切换可用代理节点，或把 `*.volcengine.com` / `*.volcengineapi.com` 加进直连规则。
 
 配置生效后，额度路由的返回体会带上 `proxy` 字段（已脱敏），可直接确认代理是否接管。
 
@@ -178,7 +178,7 @@ node test/run.mjs
 | `test/proxy.test.mjs` | undici 候选目录不得含 `process.cwd()`（宿主 RCE 回归）；home 兜底用 `os.homedir()`（Windows 上 `process.env.HOME` 为空） |
 | `test/route-guard.test.mjs` | Origin 必须按完整 authority（host+端口）校验：本机异端口 same-site 页面拒绝，合法同源/默认端口归一放行（2026-11-13 审计） |
 | `test/errors.test.mjs` | 429/5xx 先按状态码分类（RATE_LIMIT/SERVER 可重试），不被 body 里的 quota 字样抢判；缺 `index` 的 tool_calls delta 合并为同一块（2026-11-13 审计） |
-| `test/quota-audit.test.mjs` | 退避不挡手动「更新凭据」；并发手动刷新去重不互踩；窗口过期后 used 清零、remaining 恢复满额（2026-11-13 审计） |
+| `test/quota-audit.test.mjs` | 退避不挡手动「刷新」；并发手动刷新去重不互踩；窗口过期后 used 清零、remaining 恢复满额（2026-11-13 审计） |
 
 v1.0.4（2026-11-13 安全与稳定性审计）另钉死：内置工具长时间执行时 SSE 进行中事件必须续命空闲超时（`stream.test.mjs` D / `sse.test.mjs`）；身份校验前缀按段对齐（`glm-5.3-flash` 回显 `glm-5.3` 判不同模型剔除）；瞬时探测故障不进 6h 缓存；目录 signature 覆盖全部规格字段。
 
@@ -308,6 +308,14 @@ v1.1.14（2026-12-16，插件页精简简介与 API Key 安全隔离配置窗口
   - **验证**：新增 `test/plugin-credentials.test.mjs`（5 项用例），21 个测试文件全部通过。
 
 测试用本机 DeepSeek Harness 内置运行时；其他安装路径用 `DSH_TEST_NODE` 指定。
+
+v1.1.15（2026-12-17，额度鉴权全面免 Cookie：火山官方 OAuth 2.0 + AK/SK 直连官方 OpenAPI）：
+- **彻底移除 `dsh-chrome-bridge` 与浏览器 Cookie 依赖**：`lib/quota.js` 重写（481→158 行核心逻辑），删除全部 Cookie 收割/存储/浏览器桥代码，新增 `lib/volc-auth.js`（Volcengine Signature V4 HMAC-SHA256 签名 + 官方 OAuth 2.0 PKCE），额度直连火山方舟官方 OpenAPI `GetAFPUsage` / `GetPersonalPlan`（`ark.cn-beijing.volcengineapi.com`，Version `2024-01-01`）。
+- **两种免浏览器扩展鉴权方式**：
+  - **一键 OAuth 授权（推荐）**：面板「🔑 授权登录」经系统默认浏览器完成火山官方 OAuth 2.0 PKCE 授权（`signin.volcengine.com`，与 `volcengine-cli` / `ark-cli` 同源），回环端口自动接收令牌并换取 STS，会话隔离落盘 `~/.dsh/.ark-plan-oauth.json`（`0600`），`refresh_token` 自动静默续期；STS 过期自动续期重试一次；支持取消与退出授权（`POST quota/login/cancel` / `POST quota/logout`）。
+  - **AK/SK 无头直连**：插件详情页凭据窗口或 DSH 凭据库配置 `VOLCENGINE_ACCESS_KEY_ID` / `VOLCENGINE_SECRET_ACCESS_KEY`（兼容 `VOLC_ACCESSKEY` / `VOLC_SECRETKEY` 别名，支持只读最小权限 IAM 子账号），静态 AK/SK 优先于 OAuth，全程零浏览器；凭据热更新自动触发额度重新同步。
+- **配置与路由变更**：移除 `allowBrowserForQuota`，新增 `accessKeyIdEnv` / `accessKeySecretEnv`（role `credential-ref`）；`GET quota` 返回新 `auth` 字段（`bridge` 字段移除）；新增 `POST quota/login`、`quota/login/cancel`、`quota/logout`；未授权时聊天与工具功能完全不受影响。
+- **验证**：`quota-harvest.test.mjs` 重写为免 Cookie 鉴权端到端回归（V4 签名含 STS、OAuth 回环防 state 伪造、`0600` 原子落盘、过期静默续期、AK/SK 优先级），`browser-discipline.test.mjs` 钉死源码零 Cookie/零桥依赖与「浏览器只从手动入口开」纪律，21 个测试文件全部通过。
 
 ## License
 

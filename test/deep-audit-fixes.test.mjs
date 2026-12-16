@@ -17,13 +17,7 @@ import TimerService from '@deepseek-ai/cordis-plugin-timer';
 // ── 临时隔离环境（在 import quota.js 之前设置）────────────────────────────
 const TMP = fs.mkdtempSync('/tmp/ark-deep-audit-');
 const HOME = path.join(TMP, 'home'); fs.mkdirSync(HOME, { mode: 0o700 });
-const BRIDGE = path.join(TMP, 'bridge'); fs.mkdirSync(BRIDGE, { mode: 0o700 });
-const SOCK = path.join(BRIDGE, 'fake.sock');
 process.env.DSH_HOME = HOME;
-process.env.DSH_BRIDGE_DIR = BRIDGE;
-process.env.DSH_BRIDGE_SOCK = SOCK;
-process.env.DSH_BRIDGE_TOKEN = path.join(BRIDGE, 'token');
-fs.writeFileSync(process.env.DSH_BRIDGE_TOKEN, `faketoken\n${SOCK}\n`, { mode: 0o600 });
 
 const { trustedRouteRequest, normalizeBindHost, isLoopbackAddress } = await import('../lib/route-guard.js');
 const { redactProxyUrl } = await import('../lib/proxy.js');
@@ -36,7 +30,8 @@ const { waitVideoTask } = await import('../lib/ark-api.js');
 const { createTtsTool } = await import('../lib/ark-tools.js');
 const { ArkAgentPlanAdapter } = await import('../lib/adapter.js');
 const { DynamicCatalog, servedMatches, friendlyAliasOf } = await import('../lib/catalog.js');
-const { ArkQuota, harvestConsoleCookie, loadStoredCookie } = await import('../lib/quota.js');
+const { ArkQuota } = await import('../lib/quota.js');
+const { saveOAuthSession, loadOAuthSession, oauthStorePath } = await import('../lib/volc-auth.js');
 const plugin = await import('../index.js');
 
 const enc = new TextEncoder();
@@ -49,38 +44,7 @@ const streamFrom = (chunks) => new ReadableStream({
 const sseStream = (events) => streamFrom(events.map((e) => `data: ${JSON.stringify(e)}\n\n`));
 const MP3 = Buffer.concat([Buffer.from('ID3'), Buffer.alloc(16, 7)]);
 
-// ── 假浏览器桥（用于 A-H4 Cookie 过滤与 ArkQuota.dispose() 测试）──────────
-let bridgeCookies = [];
-const liveTabs = new Map();
-let nextTab = 900;
-const server = net.createServer((sock) => {
-  let acc = '';
-  sock.on('data', (chunk) => {
-    acc += chunk;
-    const at = acc.indexOf('\n'); if (at < 0) return;
-    const req = JSON.parse(acc.slice(0, at)); acc = acc.slice(at + 1);
-    const reply = (result) => sock.write(JSON.stringify({ ok: true, result }) + '\n');
-    if (req.op === 'tabs') return reply([...liveTabs.entries()].map(([id, t]) => ({ id, ...t })));
-    if (req.op === 'open') {
-      const id = nextTab++;
-      liveTabs.set(id, { url: 'https://console.volcengine.com/ark', agentWindow: true });
-      return reply({ tabId: id });
-    }
-    if (req.op === 'close') { liveTabs.delete(Number(req.args.tabId)); return reply({}); }
-    if (req.op === 'detach') return reply({});
-    if (req.op === 'cdp') {
-      if (req.args.method === 'Runtime.evaluate') {
-        return reply({ result: { result: { value: JSON.stringify({ ready: 'complete', url: 'https://console.volcengine.com/x', host: 'console.volcengine.com' }) } } });
-      }
-      return reply({ result: { result: { cookies: bridgeCookies } } });
-    }
-    return reply({});
-  });
-});
-await new Promise((r) => server.listen(SOCK, r));
-fs.chmodSync(SOCK, 0o600);
-const cookieFile = path.join(HOME, '.ark-plan-console-cookie.json');
-after(() => { server.close(); fs.rmSync(TMP, { recursive: true, force: true }); });
+after(() => { fs.rmSync(TMP, { recursive: true, force: true }); });
 
 // ── 1. Shared #1: route-guard.js ─────────────────────────────────────────
 test('Shared #1: route-guard enforces remoteAddress loopback, wildcard bind rejection, strict Sec-Fetch-Site & Host/Origin', () => {
@@ -404,105 +368,74 @@ test('A-H3: index.js uses ctx.inject(["tools"]) and only logs success when regis
   assert.equal(disposedIncluded, true);
 });
 
-// ── 8. A-H4 & Medium quota.js: bytepluses, expiry, exact host, atomic write, redirect:manual, dispose, cacheWrite, resetAt
-test('A-H4: harvestConsoleCookie drops bytepluses & expired cookies and prefers console.volcengine.com over .volcengine.com', async () => {
-  const nowSec = Math.floor(Date.now() / 1000);
-  bridgeCookies = [
-    { name: 'AccountID', value: 'bp_acct', domain: 'console.bytepluses.com', expires: nowSec + 3600 },
-    { name: 'bpOnly', value: 'secret', domain: '.bytepluses.com', expires: nowSec + 3600 },
-    { name: 'expiredTok', value: 'stale', domain: 'console.volcengine.com', expires: nowSec - 60 },
-    { name: 'csrfToken', value: 'broad_csrf', domain: '.volcengine.com', expires: nowSec + 3600 },
-    { name: 'csrfToken', value: 'exact_csrf', domain: 'console.volcengine.com', expires: nowSec + 3600 },
-    { name: 'AccountID', value: 'cn_acct', domain: 'console.volcengine.com', expires: -1 },
-  ];
-  liveTabs.set(998, { url: 'https://console.volcengine.com/ark', agentWindow: true });
-  const harvested = await harvestConsoleCookie(998);
-  liveTabs.delete(998);
-  assert.ok(harvested);
-  assert.equal(harvested.csrf, 'exact_csrf', '同名冲突应优先精确主机 console.volcengine.com');
-  assert.ok(!harvested.cookie.includes('bp_acct') && !harvested.cookie.includes('bpOnly'), '不得收割 bytepluses.com Cookie');
-  assert.ok(!harvested.cookie.includes('expiredTok'), '不得保留已过期 Cookie');
-  assert.ok(harvested.cookie.includes('AccountID=cn_acct'));
-});
+// ── 8. Medium quota.js: redirect:error, atomic 0600 OAuth save, dispose aborts, cacheWrite & rolled resetAt
+test('Medium quota.js: redirect:error, atomic 0600 OAuth save, dispose aborts, cacheWrite & rolled resetAt', async () => {
+  const oauthFile = oauthStorePath();
+  const fakeAkCtx = {
+    credentials: {
+      resolve: async (ref) => {
+        if (String(ref).includes('VOLCENGINE_ACCESS_KEY_ID')) return { value: 'AKLT-med' };
+        if (String(ref).includes('VOLCENGINE_SECRET_ACCESS_KEY')) return { value: 'SK-med' };
+        return null;
+      },
+    },
+  };
 
-test('Medium quota.js: redirect:manual + 3xx/401 non-JSON -> COOKIE_EXPIRED, atomic 0600 save, dispose aborts, cacheWrite & rolled resetAt', async () => {
-  // 1) redirect: "manual" 与 302 / 401 非 JSON 判定为 COOKIE_EXPIRED
-  fs.writeFileSync(cookieFile, JSON.stringify({
-    cookie: 'AccountID=a; csrfToken=c', csrf: 'c', savedAt: Date.now(), expiresAt: Date.now() + 86400_000,
-  }), { mode: 0o600 });
-
+  // 1) redirect: "error" 与 401 非 JSON 明确失败
   let seenRedirect = null;
-  let bodyCancelled = false;
-  const q302 = new ArkQuota({
+  const q401 = new ArkQuota({
+    ctx: fakeAkCtx,
     fetchImpl: async (_url, init) => {
       seenRedirect = init.redirect;
-      return {
-        status: 302,
-        body: { cancel: async () => { bodyCancelled = true; } },
-        text: async () => '<html>redirect</html>',
-      };
+      return new Response('<html>unauthorized</html>', { status: 401 });
     },
     ttlMs: 60_000,
   });
-  const r302 = await q302.refresh({ force: true });
-  assert.equal(seenRedirect, 'manual');
-  assert.equal(bodyCancelled, true);
-  assert.equal(r302.ok, false);
-  assert.match(r302.error, /登录已过期/);
-
-  const q401 = new ArkQuota({
-    fetchImpl: async () => new Response('<html>login</html>', { status: 401 }),
-    ttlMs: 60_000,
-  });
   const r401 = await q401.refresh({ force: true });
+  assert.equal(seenRedirect, 'error');
   assert.equal(r401.ok, false);
-  assert.match(r401.error, /登录已过期/);
+  assert.match(r401.error, /HTTP 401|非 JSON/);
+  q401.dispose();
 
   // 2) atomic 0600 落盘（覆写原 0644 文件后权限仍为 0600 且不留 .tmp）
-  fs.writeFileSync(cookieFile, 'old', { mode: 0o644 });
-  fs.chmodSync(cookieFile, 0o644);
-  bridgeCookies = [
-    { name: 'AccountID', value: 'acct1', domain: 'console.volcengine.com' },
-    { name: 'csrfToken', value: 'csrf1', domain: 'console.volcengine.com' },
-  ];
-  const usage = { PlanType: 'large', AFPFiveHour: { Quota: 100, Used: 10, ResetTime: Date.now() + 3600_000 } };
-  const qSave = new ArkQuota({
-    fetchImpl: async () => new Response(JSON.stringify({ Result: usage }), { status: 200 }),
-    ttlMs: 60_000,
-  });
-  const rSave = await qSave.refresh({ force: true, allowBrowser: true });
-  assert.equal(rSave.ok, true);
-  const stat = fs.statSync(cookieFile);
+  fs.writeFileSync(oauthFile, 'old', { mode: 0o644 });
+  fs.chmodSync(oauthFile, 0o644);
+  assert.equal(saveOAuthSession({
+    accessKeyId: 'AKTP-0600',
+    secretAccessKey: 'SK-0600',
+    sessionToken: 'STS-0600',
+    refreshToken: 'RT-0600',
+    expiresAt: Date.now() + 3600_000,
+  }, oauthFile), true);
+  const stat = fs.statSync(oauthFile);
   assert.equal(stat.mode & 0o777, 0o600, '原子写入后文件权限必须为 0600');
   assert.equal(fs.readdirSync(HOME).filter((f) => f.endsWith('.tmp')).length, 0, '不得残留 .tmp 文件');
+  assert.equal(loadOAuthSession(oauthFile)?.accessKeyId, 'AKTP-0600');
 
-  // 3) dispose() 中止在途 fetch 且不落盘
-  fs.rmSync(cookieFile, { force: true });
+  // 3) dispose() 中止在途 fetch
   let abortedObserved = false;
   const qDisp = new ArkQuota({
+    ctx: fakeAkCtx,
     fetchImpl: async (_url, init) => new Promise((_resolve, reject) => {
       init.signal?.addEventListener('abort', () => { abortedObserved = true; reject(new DOMException('Aborted', 'AbortError')); });
     }),
     ttlMs: 60_000,
   });
-  const pending = qDisp.refresh({ force: true, allowBrowser: true });
+  const pending = qDisp.refresh({ force: true });
   await new Promise((r) => setTimeout(r, 40));
   qDisp.dispose();
   const rDisp = await pending;
   assert.equal(rDisp.ok, false);
   assert.equal(abortedObserved, true, 'dispose() 必须中止在途 fetch');
-  assert.equal(loadStoredCookie(), null, 'dispose 后不得落盘 Cookie');
 
   // 4) cacheWriteTokens 计价 + #applyLedger 传播滚窗后的 resetAt
   const realNow = Date.now;
   let fakeNow = realNow();
   Date.now = () => fakeNow;
   try {
-    fs.writeFileSync(cookieFile, JSON.stringify({
-      cookie: 'AccountID=a; csrfToken=c', csrf: 'c', savedAt: fakeNow, expiresAt: fakeNow + 86400_000,
-    }), { mode: 0o600 });
     const initialReset = fakeNow + 3600_000;
     const qLedger = new ArkQuota({
+      ctx: fakeAkCtx,
       fetchImpl: async () => new Response(JSON.stringify({
         Result: { PlanType: 'large', AFPFiveHour: { Quota: 100, Used: 50, ResetTime: initialReset } },
       }), { status: 200 }),
@@ -521,6 +454,7 @@ test('Medium quota.js: redirect:manual + 3xx/401 non-JSON -> COOKIE_EXPIRED, ato
     const rolledWin = qLedger.peek().windows[0];
     assert.equal(rolledWin.used, 2);
     assert.equal(rolledWin.resetAt, initialReset + 5 * 3600_000, '滚窗后的新 resetAt 必须传播到展示项');
+    qLedger.dispose();
   } finally {
     Date.now = realNow;
   }

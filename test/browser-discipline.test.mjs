@@ -1,9 +1,9 @@
 /**
- * 浏览器弹窗纪律源码钉（2026-11-13 用户要求：登录之后，只有获取不到 Cookie 时才允许弹授权页）。
+ * 免 dsh-chrome-bridge / 免 Cookie / 浏览器触发纪律源码钉。
  *
- * 行为测试在 quota.test.mjs（退避/缓存），这里钉**结构**：谁有权碰浏览器。
- * 两个插件的浏览器入口都必须是「用户显式点击」的唯一路由分支，
- * 定时刷新 / GET 轮询 / 失败回调一律不得带 allowBrowser 或 auto:true。
+ * 1) 源码中绝不依赖 dsh-chrome-bridge、CDP 或浏览器 Cookie；
+ * 2) 系统浏览器 OAuth 授权仅允许在用户显式点击 POST quota/login 时触发，
+ *    GET /quota 与 POST /quota/refresh 不得自动弹浏览器。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -13,27 +13,26 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const quotaSrc = fs.readFileSync(path.join(here, "../lib/quota.js"), "utf8");
+const authSrc = fs.readFileSync(path.join(here, "../lib/volc-auth.js"), "utf8");
 const indexSrc = fs.readFileSync(path.join(here, "../index.js"), "utf8");
+const clientSrc = fs.readFileSync(path.join(here, "../lib/client.js"), "utf8");
 
-test("quota.js opens browser tabs only inside the allowBrowser-guarded block", () => {
-  // openConsoleTab / findConsoleTab 的调用必须落在 #doRefresh 里 allowBrowser 守卫之后。
-  const guardIdx = quotaSrc.indexOf("if (!allowBrowser)");
-  assert.ok(guardIdx > 0, "quota.js 必须有 allowBrowser 守卫");
-  const openIdx = quotaSrc.indexOf("await openConsoleTab(");
-  const findIdx = quotaSrc.indexOf("await findConsoleTab(");
-  assert.ok(openIdx > guardIdx, "openConsoleTab 调用必须在 allowBrowser 守卫之后");
-  assert.ok(findIdx > guardIdx, "findConsoleTab 调用必须在 allowBrowser 守卫之后");
-  // 全文只允许这一处开标签（定时刷新路径不得再开）。
-  assert.equal(quotaSrc.split("await openConsoleTab(").length - 1, 1, "openConsoleTab 只能被调用一次");
+test("plugin contains zero dsh-chrome-bridge socket/CDP or cookie-harvest dependencies", () => {
+  for (const [name, src] of [["quota.js", quotaSrc], ["volc-auth.js", authSrc], ["index.js", indexSrc], ["client.js", clientSrc]]) {
+    assert.ok(!src.includes("dsh-bridge.sock"), `${name} 不得引用 dsh-bridge.sock`);
+    assert.ok(!src.includes("Network.getCookies"), `${name} 不得调用 CDP Network.getCookies`);
+    assert.ok(!src.includes("Storage.getCookies"), `${name} 不得调用 CDP Storage.getCookies`);
+    assert.ok(!src.includes("harvestConsoleCookie"), `${name} 不得包含 Cookie 收割代码`);
+    assert.ok(!src.includes(".ark-plan-console-cookie.json"), `${name} 不得读写控制台 Cookie 文件`);
+  }
 });
 
-test("index.js grants browser access to exactly one route: POST quota/login", () => {
-  const grants = indexSrc.match(/allowBrowser:\s*config\.allowBrowserForQuota/g) ?? [];
-  assert.equal(grants.length, 1, "只允许一个路由分支带 allowBrowser");
+test("index.js launches OAuth browser flow only inside POST quota/login", () => {
+  const launches = indexSrc.match(/quota\.startOAuthLogin\(/g) ?? [];
+  assert.equal(launches.length, 1, "只允许一个路由分支发起 OAuth 浏览器授权");
   const loginBranch = indexSrc.indexOf('sub === "quota/login"');
-  const grantIdx = indexSrc.indexOf("allowBrowser: config.allowBrowserForQuota");
-  assert.ok(grantIdx > loginBranch, "allowBrowser 授权必须落在 quota/login 分支内");
-  // GET /quota 与 POST /quota/refresh 不得出现 allowBrowser 授权（注释提及不算）。
+  const launchIdx = indexSrc.indexOf("quota.startOAuthLogin(");
+  assert.ok(loginBranch > 0 && launchIdx > loginBranch, "startOAuthLogin 必须落在 quota/login 分支内");
   const getBranch = indexSrc.slice(indexSrc.indexOf('sub === "quota"'), loginBranch);
-  assert.ok(!/allowBrowser\s*:/.test(getBranch), "GET/refresh 分支不得碰浏览器");
+  assert.ok(!getBranch.includes("startOAuthLogin"), "GET /quota 分支不得触发浏览器授权");
 });

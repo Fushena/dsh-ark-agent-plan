@@ -3,7 +3,7 @@ import { RetryPolicySchema } from "@deepseek-ai/dsh-llm";
 import { DynamicCatalog, defaultCatalogCachePath } from "./lib/catalog.js";
 import { ArkAgentPlanAdapter, DEFAULT_RETRY_POLICY } from "./lib/adapter.js";
 import { normalizeHarnessMode } from "./lib/harness.js";
-import { ArkQuota, bridgeAvailable, loadStoredCookie } from "./lib/quota.js";
+import { ArkQuota } from "./lib/quota.js";
 import { AFP_PRICING } from "./lib/pricing.js";
 import { createProxyFetch, redactProxyUrl } from "./lib/proxy.js";
 import { trustedRouteRequest } from "./lib/route-guard.js";
@@ -32,8 +32,9 @@ export const Config = z.object({
   modelListUrls: z.array(z.string()).default([]),
   catalogRefreshMinutes: z.number().min(1).default(30),
   quotaRefreshMinutes: z.number().min(1).default(5),
-  // 浏览器只在用户点「更新凭据」时使用。设成 false 可彻底禁用（连手动更新也不碰）。
-  allowBrowserForQuota: z.boolean().default(true),
+  // 可选：火山引擎 AccessKey（用于无浏览器直连官方 GetAFPUsage OpenAPI 查额度；不配则走面板一键 OAuth 授权）。
+  accessKeyIdEnv: z.string().role("credential-ref").default("VOLCENGINE_ACCESS_KEY_ID"),
+  accessKeySecretEnv: z.string().role("credential-ref").default("VOLCENGINE_SECRET_ACCESS_KEY"),
   // 出站代理：留空读 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY 环境变量；"none"/"off"/"direct" 强制直连。
   // Node 默认不继承系统代理，而控制台域名在无代理时 TLS 会被重置（额度面板报 fetch failed）。
   proxy: z.string().default(""),
@@ -192,9 +193,19 @@ export function apply(ctx, config = {}) {
   const lifetime = new AbortController();
   const refreshSignal = () => AbortSignal.any([lifetime.signal, AbortSignal.timeout(30_000)]);
 
+  const accessKeyIdEnv = String(config.accessKeyIdEnv || "VOLCENGINE_ACCESS_KEY_ID").trim() || "VOLCENGINE_ACCESS_KEY_ID";
+  const accessKeySecretEnv = String(config.accessKeySecretEnv || "VOLCENGINE_SECRET_ACCESS_KEY").trim() || "VOLCENGINE_SECRET_ACCESS_KEY";
+
   const quota = new ArkQuota({
-    logger: ctx.logger, ttlMs: quotaRefreshMinutes * 60_000, afpPricing: AFP_PRICING,
-    fetchImpl: proxyFetch, signal: lifetime.signal,
+    ctx,
+    logger: ctx.logger,
+    ttlMs: quotaRefreshMinutes * 60_000,
+    afpPricing: AFP_PRICING,
+    fetchImpl: proxyFetch,
+    signal: lifetime.signal,
+    accessKeyIdEnv,
+    accessKeySecretEnv,
+    onAuthorized: (res) => syncPlanType(res),
   });
 
   const catalog = new DynamicCatalog({
@@ -261,8 +272,10 @@ export function apply(ctx, config = {}) {
       refreshCatalog().catch(() => {});
     }
   };
-  const refreshQuotaPureNode = () => {
-    if (stopped || !loadStoredCookie()) return Promise.resolve(null);
+  const refreshQuotaIfAuthorized = async () => {
+    if (stopped) return null;
+    const ready = await quota.hasCredentials().catch(() => false);
+    if (stopped || !ready) return null;
     return quota.refresh({ force: true }).then((result) => {
       syncPlanType(result);
       return result;
@@ -347,10 +360,13 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => {
     if (typeof ctx.on !== "function") return () => {};
-    const watchedRefs = new Set(apiKeyCandidates);
+    const watchedCatalogRefs = new Set(apiKeyCandidates);
+    const watchedQuotaRefs = new Set([accessKeyIdEnv, accessKeySecretEnv]);
     const onCredUpdate = (ref) => {
-      if (stopped || !watchedRefs.has(String(ref ?? ""))) return;
-      refreshCatalog().catch(() => {});
+      if (stopped) return;
+      const key = String(ref ?? "");
+      if (watchedCatalogRefs.has(key)) refreshCatalog().catch(() => {});
+      if (watchedQuotaRefs.has(key)) refreshQuotaIfAuthorized().catch(() => {});
     };
     const off = ctx.on("credentials/reference-updated", onCredUpdate);
     return () => { try { if (typeof off === "function") off(); else ctx.off?.("credentials/reference-updated", onCredUpdate); } catch { /* best effort */ } };
@@ -358,9 +374,9 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => {
     refreshCatalog().catch(() => {});
-    refreshQuotaPureNode();
+    refreshQuotaIfAuthorized().catch(() => {});
     const timer = makeTimer(() => { if (!stopped) refreshCatalog().catch(() => {}); }, refreshMinutes * 60_000);
-    const quotaTimer = makeTimer(() => { if (!stopped) refreshQuotaPureNode(); }, quotaRefreshMinutes * 60_000);
+    const quotaTimer = makeTimer(() => { if (!stopped) refreshQuotaIfAuthorized().catch(() => {}); }, quotaRefreshMinutes * 60_000);
     return () => {
       stopped = true;
       lifetime.abort();
@@ -398,33 +414,46 @@ export function apply(ctx, config = {}) {
             } catch { /* keep "" */ }
             if (req.method === "GET" && (sub === "quota" || sub === "")) {
               const peeked = quota.peek();
-              // 后端缓存过期才回源，避免每次打开面板都打控制台。
-              // GET 一律不碰浏览器（allowBrowser 默认 false）；缓存过期也只走纯 Node。
+              // 后端缓存过期才回源；全程走官方 OpenAPI（AK/SK 或 OAuth STS），绝不碰浏览器或 Cookie。
               const result = peeked.stale ? await quota.refresh({ force: true }) : { ok: true, data: peeked };
               syncPlanType(result);
+              const auth = await quota.authState();
               return json(res, 200, result.ok
-                ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, bridge: bridgeAvailable(), proxy: proxyLabel ?? null }
-                : { ok: false, provider: { id: providerId, name: displayName }, ...(peeked.ok ? { data: peeked } : {}), error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });
+                ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, auth, proxy: proxyLabel ?? null }
+                : { ok: false, provider: { id: providerId, name: displayName }, ...(peeked.ok ? { data: peeked } : {}), error: result.error, auth, proxy: proxyLabel ?? null });
             }
-            // 手动更新凭据：**唯一**允许碰浏览器的入口（用户显式点击触发）。
+            // 手动发起火山官方 OAuth 2.0 PKCE 授权（不依赖 Chrome 扩展，不读 Cookie）。
             if (req.method === "POST" && sub === "quota/login") {
-              const result = await quota.refresh({
-                force: true,
-                allowBrowser: config.allowBrowserForQuota !== false,
+              const login = await quota.startOAuthLogin({ openBrowser: true });
+              const auth = await quota.authState();
+              const peeked = quota.peek();
+              return json(res, login.ok ? 200 : 502, {
+                ok: login.ok,
+                provider: { id: providerId, name: displayName },
+                ...(peeked.ok ? { data: peeked } : {}),
+                login,
+                auth,
+                ...(login.ok ? {} : { error: login.message }),
+                proxy: proxyLabel ?? null,
               });
-              syncPlanType(result);
-              return json(res, 200, result.ok
-                ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, bridge: bridgeAvailable(), proxy: proxyLabel ?? null }
-                : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });
+            }
+            if (req.method === "POST" && sub === "quota/login/cancel") {
+              quota.cancelOAuthLogin("用户取消了授权");
+              const auth = await quota.authState();
+              return json(res, 200, { ok: true, provider: { id: providerId, name: displayName }, auth, proxy: proxyLabel ?? null });
+            }
+            if (req.method === "POST" && sub === "quota/logout") {
+              quota.logoutOAuth();
+              const auth = await quota.authState();
+              return json(res, 200, { ok: true, provider: { id: providerId, name: displayName }, auth, proxy: proxyLabel ?? null });
             }
             if (req.method === "POST" && sub === "quota/refresh") {
-              // 普通刷新同样不许碰浏览器，只有用户点「更新凭据」才走 quota/login；
-              // 但作为用户显式点击，绕过自动轮询的失败退避窗口立即回源。
               const result = await quota.refresh({ force: true, bypassBackoff: true });
               syncPlanType(result);
+              const auth = await quota.authState();
               return json(res, 200, result.ok
-                ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, bridge: bridgeAvailable(), proxy: proxyLabel ?? null }
-                : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });
+                ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, auth, proxy: proxyLabel ?? null }
+                : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, auth, proxy: proxyLabel ?? null });
             }
             if (sub === "credentials") {
               const primaryRef = apiKeyCandidates[0] || DEFAULT_KEY_CANDIDATES[0];
@@ -436,6 +465,8 @@ export function apply(ctx, config = {}) {
                 { id: "ark-v3", ref: imageRef, required: false, kind: "ark-v3" },
                 ...(videoRef !== imageRef ? [{ id: "ark-v3-video", ref: videoRef, required: false, kind: "ark-v3-video" }] : []),
                 ...(ttsRef !== primaryRef ? [{ id: "tts", ref: ttsRef, required: false, kind: "tts" }] : []),
+                { id: "volc-ak", ref: accessKeyIdEnv, required: false, kind: "volc-ak" },
+                { id: "volc-sk", ref: accessKeySecretEnv, required: false, kind: "volc-sk" },
               ];
               return await handleCredentialRoute({
                 req,
@@ -446,8 +477,12 @@ export function apply(ctx, config = {}) {
                 logger: ctx.logger,
                 entries: credentialEntries,
                 onChanged(ref) {
-                  if (!stopped && apiKeyCandidates.includes(ref)) {
+                  if (stopped) return;
+                  if (apiKeyCandidates.includes(ref)) {
                     refreshCatalog().catch(() => {});
+                  }
+                  if (ref === accessKeyIdEnv || ref === accessKeySecretEnv) {
+                    quota.refresh({ force: true, bypassBackoff: true }).then(syncPlanType).catch(() => {});
                   }
                 },
               });

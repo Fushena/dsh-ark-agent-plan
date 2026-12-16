@@ -5,18 +5,11 @@ import test from 'node:test';
 import { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 
 const TMP = fs.mkdtempSync('/tmp/ark-audit-ml-');
 const HOME = path.join(TMP, 'home'); fs.mkdirSync(HOME, { mode: 0o700 });
-const BRIDGE = path.join(TMP, 'bridge'); fs.mkdirSync(BRIDGE, { mode: 0o700 });
-const SOCK = path.join(BRIDGE, 'fake.sock');
 process.env.DSH_HOME = HOME;
-process.env.DSH_BRIDGE_DIR = BRIDGE;
-process.env.DSH_BRIDGE_SOCK = SOCK;
-process.env.DSH_BRIDGE_TOKEN = path.join(BRIDGE, 'token');
-fs.writeFileSync(process.env.DSH_BRIDGE_TOKEN, `faketoken\n${SOCK}\n`, { mode: 0o600 });
 
 const { isPrivateHostLiteral } = await import('../lib/content.js');
 const { resolveReasoningEffort, resolveDefaultReasoningEffort } = await import('../lib/harness.js');
@@ -24,52 +17,11 @@ const { downloadMedia } = await import('../lib/media-io.js');
 const { familyOf } = await import('../lib/model-display.js');
 const { DynamicCatalog } = await import('../lib/catalog.js');
 const { createImageGenerationTool, createTtsTool } = await import('../lib/ark-tools.js');
-const { ArkQuota, loadStoredCookie, harvestConsoleCookie } = await import('../lib/quota.js');
+const { ArkQuota } = await import('../lib/quota.js');
+const { saveOAuthSession, loadOAuthSession, oauthStorePath } = await import('../lib/volc-auth.js');
 
 const USAGE_NEW = { PlanType: 'large', AFPFiveHour: { Quota: 200, Used: 5, ResetTime: Date.now() + 3600_000 } };
-let bridgeCookies = [];
-let inPageStatus = 200;
-let openCount = 0;
-let nextTab = 700;
-const liveTabs = new Map();
-
-const server = net.createServer((sock) => {
-  let acc = '';
-  sock.on('data', (chunk) => {
-    acc += chunk;
-    const at = acc.indexOf('\n'); if (at < 0) return;
-    const req = JSON.parse(acc.slice(0, at)); acc = acc.slice(at + 1);
-    const reply = (result) => sock.write(JSON.stringify({ ok: true, result }) + '\n');
-    const fail = (error) => sock.write(JSON.stringify({ ok: false, error }) + '\n');
-    if (req.op === 'tabs') return reply([...liveTabs.entries()].map(([id, t]) => ({ id, ...t })));
-    if (req.op === 'open') {
-      openCount += 1;
-      const id = nextTab++;
-      liveTabs.set(id, { url: 'https://console.volcengine.com/ark', agentWindow: true });
-      return reply({ tabId: id });
-    }
-    if (req.op === 'close') { liveTabs.delete(Number(req.args.tabId)); return reply({}); }
-    if (req.op === 'detach') return reply({});
-    if (req.op === 'cdp') {
-      if (req.args.method === 'Runtime.evaluate') {
-        const expr = String(req.args.params?.expression ?? '');
-        if (expr.includes('readyState')) {
-          return reply({ result: { result: { value: JSON.stringify({ ready: 'complete', url: 'https://console.volcengine.com/x', host: 'console.volcengine.com' }) } } });
-        }
-        const body = inPageStatus === 200
-          ? { Result: USAGE_NEW }
-          : { ResponseMetadata: { Error: { Code: 'NotLogin', Message: 'Not logged in' } } };
-        return reply({ result: { result: { value: JSON.stringify({ status: inPageStatus, body: JSON.stringify(body) }) } } });
-      }
-      return reply({ result: { result: { cookies: bridgeCookies } } });
-    }
-    return fail('unknown op');
-  });
-});
-await new Promise((r) => server.listen(SOCK, r));
-fs.chmodSync(SOCK, 0o600);
-const cookieFile = path.join(HOME, '.ark-plan-console-cookie.json');
-after(() => { server.close(); fs.rmSync(TMP, { recursive: true, force: true }); });
+after(() => { fs.rmSync(TMP, { recursive: true, force: true }); });
 
 test('#4: isPrivateHostLiteral blocks trailing-dot localhost and hex IPv4-mapped IPv6', () => {
   assert.equal(isPrivateHostLiteral('localhost.'), true);
@@ -84,63 +36,27 @@ test('#4: isPrivateHostLiteral blocks trailing-dot localhost and hex IPv4-mapped
   assert.equal(isPrivateHostLiteral('[2606:4700:4700::1111]'), false);
 });
 
-test('#5 & #6: allowBrowser skips stale stored cookie and filters non-console cookie domains', async () => {
-  fs.rmSync(cookieFile, { force: true });
-  openCount = 0;
-  // 旧凭据存在，但直连报网络/500 错误（非 COOKIE_EXPIRED）
-  fs.writeFileSync(cookieFile, JSON.stringify({
-    cookie: 'AccountID=old; csrfToken=oldcsrf', csrf: 'oldcsrf',
-    savedAt: Date.now(), expiresAt: Date.now() + 86400_000,
-  }), { mode: 0o600 });
-  bridgeCookies = [
-    { name: 'AccountID', value: 'evil', domain: 'evilvolcengine.com' },
-    { name: 'csrfToken', value: 'signin-csrf', domain: 'signin.volcengine.com' },
-    { name: 'AccountID', value: 'newacct', domain: 'console.volcengine.com' },
-    { name: 'csrfToken', value: 'newcsrf', domain: '.volcengine.com' },
-    { name: 'digest', value: 'fresh-digest', domain: '.volcengine.com' },
-  ];
-  const fetchImpl = async (_url, opts = {}) => {
-    const c = String(opts.headers?.cookie ?? '');
-    if (c.includes('AccountID=old')) return new Response('upstream error', { status: 500 });
-    assert.ok(!c.includes('evil'), '不得包含 evilvolcengine.com 的 Cookie');
-    assert.ok(!c.includes('signin-csrf'), '不得混入 signin.volcengine.com 的 Cookie');
-    assert.ok(c.includes('AccountID=newacct') && c.includes('csrfToken=newcsrf'));
+test('#5 & #6 & #13: OAuth invalid_grant clears stale session and AK/SK refreshes cleanly without cookies', async () => {
+  const oauthFile = oauthStorePath();
+  saveOAuthSession({
+    accessKeyId: 'AKTP-stale',
+    secretAccessKey: 'SK-stale',
+    sessionToken: 'STS-stale',
+    refreshToken: 'RT-bad',
+    expiresAt: Date.now() - 10_000,
+  }, oauthFile);
+  const fetchImpl = async (url) => {
+    if (String(url).includes('/authorize/oauth/token')) {
+      return new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'expired' }), { status: 400 });
+    }
     return new Response(JSON.stringify({ Result: USAGE_NEW }), { status: 200 });
   };
   const quota = new ArkQuota({ fetchImpl, logger: { info() {}, warn() {}, debug() {} }, ttlMs: 60_000 });
-  const res = await quota.refresh({ force: true, allowBrowser: true });
-  assert.equal(res.ok, true, `allowBrowser 应跳过旧凭据直接重抓，实际 error=${res.error}`);
-  assert.equal(openCount, 1);
-  assert.equal(quota.peek().planType, 'large');
-
-  // 单独验证 harvestConsoleCookie 过滤恶意/子域 Cookie
-  liveTabs.set(999, { url: 'https://console.volcengine.com/ark', agentWindow: true });
-  const harvested = await harvestConsoleCookie(999);
-  assert.ok(harvested && harvested.csrf === 'newcsrf' && !harvested.cookie.includes('evil') && !harvested.cookie.includes('signin-csrf'));
-  liveTabs.delete(999);
-});
-
-test('#13: fallback fetchUsageInPage after COOKIE_EXPIRED does not persist invalid cookie', async () => {
-  fs.rmSync(cookieFile, { force: true });
-  inPageStatus = 200;
-  bridgeCookies = [
-    { name: 'AccountID', value: 'badacct', domain: 'console.volcengine.com' },
-    { name: 'csrfToken', value: 'badcsrf', domain: 'console.volcengine.com' },
-  ];
-  // Node 直连永远返回 NotLogin（COOKIE_EXPIRED），最后一次回落页面内取数成功。
-  const fetchImpl = async () => new Response(JSON.stringify({
-    ResponseMetadata: { Error: { Code: 'NotLogin', Message: 'Not logged in' } },
-  }), { status: 200 });
-  const origSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = (fn, ms, ...rest) => origSetTimeout(fn, Math.min(ms ?? 0, 5), ...rest);
-  try {
-    const quota = new ArkQuota({ fetchImpl, logger: { info() {}, warn() {}, debug() {} }, ttlMs: 60_000 });
-    const res = await quota.refresh({ force: true, allowBrowser: true });
-    assert.equal(res.ok, true, `回落页面内取数应成功，实际 error=${res.error}`);
-    assert.equal(loadStoredCookie(), null, '已知 COOKIE_EXPIRED 的 harvested Cookie 不得落盘');
-  } finally {
-    globalThis.setTimeout = origSetTimeout;
-  }
+  const failed = await quota.refresh({ force: true });
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /OAUTH_EXPIRED|授权/);
+  assert.equal(loadOAuthSession(oauthFile), null, '失效 refresh_token 应清理旧 OAuth 会话');
+  quota.dispose();
 });
 
 test('#7: ark-tools omits n when unspecified and guards nullish args', async () => {
