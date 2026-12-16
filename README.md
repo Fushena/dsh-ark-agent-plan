@@ -2,6 +2,7 @@
 
 **火山方舟 Agent Plan 插件 · Volcengine Ark Agent Plan Provider Plugin for DeepSeek Harness (DSH 0.2.x / 0.3.x)**
 
+[![npm](https://img.shields.io/npm/v/dsh-ark-agent-plan?style=flat-square)](https://www.npmjs.com/package/dsh-ark-agent-plan)
 [![Release](https://img.shields.io/github/v/release/Fushena/dsh-ark-agent-plan?style=flat-square)](https://github.com/Fushena/dsh-ark-agent-plan/releases)
 [![DSH](https://img.shields.io/badge/DeepSeek%20Harness-0.2.x%20%7C%200.3.x-blue?style=flat-square)](#前置条件与平台支持--prerequisites)
 [![License](https://img.shields.io/github/license/Fushena/dsh-ark-agent-plan?style=flat-square)](./LICENSE)
@@ -30,27 +31,27 @@ A full-featured **Volcengine Ark Agent Plan** provider plugin for **DeepSeek Har
 - **Real-Time AFP Quota Badge & Panel**: Shows 5-hour window usage in the composer and 5h / weekly / monthly balances with live countdowns; ticks locally via per-model AFP pricing between console syncs, refreshes pure-Node on startup and schedule after initial cookie bootstrap (Chrome-free), and activates cleanly on headless/CLI/ACP profiles without `webServer`.
 - **Resilience & Security**: Configurable idle timeout and retry policy (including `STREAM_CLOSED`), HTTP/HTTPS outbound proxy with loopback & `NO_PROXY` bypass, HTTPS-aware route guard, and built-in SSRF, per-hop DNS, and credential-redaction guards.
 
-**Quick Install / 快速安装**: Paste `github:Fushena/dsh-ark-agent-plan` in the DSH **Plugins** page, or run `dsh plugin --profile desktop add github:Fushena/dsh-ark-agent-plan`.
+**Quick Install / 快速安装**: Paste `dsh-ark-agent-plan` in the DSH **Plugins** page (works directly via npm / npmmirror without Git), or run `dsh plugin --profile desktop add dsh-ark-agent-plan`.
 
 ---
 
 ## Installation / 如何安装
 
-Three routes, all ending with the bundle enabled in your profile. Release tags are listed at <https://github.com/Fushena/dsh-ark-agent-plan/tags>.
+Three routes, all ending with the bundle enabled in your profile. Published on [npm](https://www.npmjs.com/package/dsh-ark-agent-plan); release tags & `.tgz` tarballs are also listed at <https://github.com/Fushena/dsh-ark-agent-plan/releases>.
 
-**A. Plugins page (recommended — Desktop & Web)**
-Open the host's **Plugins** page (sidebar) or **Settings → Plugins**, open the install dialog and paste the git spec:
+**A. Plugins page (recommended — Desktop & Web, no Git required)**
+Open the host's **Plugins** page (sidebar) or **Settings → Plugins**, click **Add Plugin** and enter the npm package name:
 
 ```
-github:Fushena/dsh-ark-agent-plan
+dsh-ark-agent-plan
 ```
 
-Append a tag to pin a release, e.g. `github:Fushena/dsh-ark-agent-plan#v1.1.11`. If the machine has no local `git` installed, paste the Release `.tgz` tarball URL instead (e.g. `https://github.com/Fushena/dsh-ark-agent-plan/releases/download/v1.1.11/dsh-ark-agent-plan-1.1.11.tgz`). The host fetches the package, installs it into the active profile and enables the bundle; with HMR on it goes live after a page refresh, otherwise restart the host.
+DSH automatically resolves via npm / `npmmirror` (fast in mainland China, supports pre-install preview and one-click updates). Pin a version with `dsh-ark-agent-plan@1.1.12`, or fall back to GitHub (`github:Fushena/dsh-ark-agent-plan#v1.1.12`) / Release `.tgz` URL if needed. With HMR on it goes live after a page refresh, otherwise restart the host.
 
 **B. Command line**
 
 ```sh
-dsh plugin --profile <profile> add github:Fushena/dsh-ark-agent-plan
+dsh plugin --profile <profile> add dsh-ark-agent-plan
 ```
 
 Replace `<profile>` with the profile your host actually runs — the Desktop app's is usually `desktop` (`echo $DSH_PROFILE` inside a session shows it). Installing into the wrong profile (e.g. `web` while running Desktop) makes the plugin invisible to your app.
@@ -64,7 +65,7 @@ dsh plugin --profile <profile> add link:/absolute/path/to/dsh-ark-agent-plan
 
 or ask a DSH agent to call `plugin_manager` → `install_bundle` with the clone's absolute directory as `target`.
 
-**After install**: configure the credential reference `ARK_AGENT_PLAN_CN_API_KEY` under Settings → Models (see Prerequisites below), then pick the provider in the model selector. Updates: reinstall a newer tag, or re-run the same `add` command.
+**After install**: configure the credential reference `ARK_AGENT_PLAN_CN_API_KEY` under Settings → Models (see Prerequisites below), then pick the provider in the model selector. Updates: use DSH's built-in **Plugins → Check for updates**, or re-run `add dsh-ark-agent-plan@latest`.
 
 ## 前置条件与平台支持 / Prerequisites
 
@@ -284,6 +285,10 @@ v1.1.11（2026-12-16，DeepSeek 实际服务版本号展示与打包元信息完
 - **模型选择器显示 DeepSeek 版本号**：`lib/catalog.js` 新增 `extractReleaseTag()` 与 `formatModelDisplayName()`，在探测验身阶段保留网关返回的真实 `servedModel`（并落盘至 `~/.dsh/.ark-plan-catalog-cache.json`，文档规格与旧缓存依次兜底）。对无日期别名的 DeepSeek 模型自动展示 4 位发布版本（如 `deepseek-v4.1-flash` → `DeepSeek-V4.1 Flash 1214`、`deepseek-v4.1-flash-economy` → `DeepSeek-V4.1 Flash Economy 1017`、`deepseek-v4-pro` → `DeepSeek-V4 Pro 0813`、`deepseek-v4-flash` → `DeepSeek-V4 Flash 0731`），同时保持上游路由 `model.id` 不变且完全尊重用户 `overrides[].name`。
 - **模型检索增强**：`lib/adapter.js` 在模型 `description` 中附带实际服务 `servedModel`（当与 `id` 不同时），在 DSH 模型搜索框中直接搜索 `1214` 或 `261214` 均可命中；同步补齐 `test/deep-audit-fixes.test.mjs` 离线回归测试。
 - **打包元信息与免 Git 安装包**：`package.json` 补齐 `keywords`、`repository`、`homepage`、`bugs` 标准元信息（为发布 npm 与接入插件市场索引就绪），并在 GitHub Release 附带 `dsh-ark-agent-plan-1.1.11.tgz` 预打包文件。
+
+v1.1.12（2026-12-16，正式发布至 npm）：
+- `package.json`：新增 `author` 与 `publishConfig`（`registry: https://registry.npmjs.org/`、`access: public`），正式上架 npm 公共仓库 `dsh-ark-agent-plan`（支持 DSH 国内 `npmmirror` 免 Git 直装、安装前预览与内置一键升级）。
+- `README.md`：更新安装说明与 npm 徽标，首选直接输入包名 `dsh-ark-agent-plan` 安装，同时保留 GitHub / `.tgz` / 本地目录方式。
 
 测试用本机 DeepSeek Harness 内置运行时；其他安装路径用 `DSH_TEST_NODE` 指定。
 
