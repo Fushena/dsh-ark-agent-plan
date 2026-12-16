@@ -12,7 +12,7 @@
 
 面向 **DeepSeek Harness (DSH 0.2.x / 0.3.x)** 的火山引擎 **方舟（Ark）Agent Plan** 全功能模型路由与额度面板插件（已针对 **DSH 0.3.0-rc.2** 验证）：
 
-- **动态目录快照与官方文档规格解析**：从火山方舟 `model-list` 官方清单动态解析各模型的**上下文窗口**（如 `doubao-seed-2.1-pro`、`doubao-seed-2.1-lite`、`glm-5.4` 的 1M 上下文）、**最大输出**、**视觉多模态**与**深度思考**能力，自动派生友好别名（如 `glm-5-4-261123` → `glm-5.4`），原子持久化至 `~/.dsh/.ark-plan-catalog-cache.json`（`0600`），并按订阅套餐等级（Small / Medium / Large / Max）动态过滤多模态模型。
+- **动态目录快照与官方文档规格解析**：从火山方舟 `model-list` 官方清单动态解析各模型的**上下文窗口**（如 `doubao-seed-2.1-pro`、`doubao-seed-2.1-lite`、`glm-5.4` 的 1M 上下文）、**最大输出**、**视觉多模态**与**深度思考**能力，自动派生友好别名（如 `glm-5-4-261123` → `glm-5.4`）并在模型选择器中自动标注 DeepSeek 线上实际路由版本号（如 `DeepSeek-V4.1 Flash 1214` / `1017` / `0813` / `0731`），原子持久化至 `~/.dsh/.ark-plan-catalog-cache.json`（`0600`），并按订阅套餐等级（Small / Medium / Large / Max）动态过滤多模态模型。
 - **双协议与深度思考控制**：主流模型走 Responses API，Kimi K2.7 Code 走 Chat Completions；按模型契约精确控制思考档位（`off` / `low` / `medium` / `high` / `max`），兼容 DSH 0.3 `developer` 消息、沙箱 `offloaded` 图片路径映射与历史助手图片文本投影。
 - **内置工具与外部 MCP 集成**：支持服务端内置工具（`web_search`、`code_interpreter`、`web_extractor`）以及通过 `mcpServers` 声明外部 HTTPS MCP 服务（支持 `${credential:REF}` 凭据模板单遍展开与私网/DNS SSRF 防护）。
 - **原生多模态与按需隔离本地工具**：支持 Seedream 生图、Seedance 生视频（支持首帧/参考图）、Seed3D、Embedding、TTS 与 ASR 语音转写，并可选启用 `ark_generate_image`、`ark_generate_video`、`ark_text_to_speech` 本地工具（DSH 0.3 通过 `tools.include` 按当前会话 provider 实时隔离，兼容 PTC schema）。
@@ -23,7 +23,7 @@
 
 A full-featured **Volcengine Ark Agent Plan** provider plugin for **DeepSeek Harness (DSH 0.2.x / 0.3.x)**, verified on **DSH 0.3.0-rc.2**:
 
-- **Dynamic Catalog Snapshot & Official Doc Spec Parsing**: Parses live context windows (including 1M context on `doubao-seed-2.1-pro/lite` and `glm-5.4`), max output tokens, vision capabilities, and thinking support directly from Ark's official `model-list` docs, derives friendly aliases, persists snapshots atomically to `~/.dsh/.ark-plan-catalog-cache.json` (`0600`), and filters multimodal models by subscription tier (Small / Medium / Large / Max).
+- **Dynamic Catalog Snapshot & Official Doc Spec Parsing**: Parses live context windows (including 1M context on `doubao-seed-2.1-pro/lite` and `glm-5.4`), max output tokens, vision capabilities, and thinking support directly from Ark's official `model-list` docs, derives friendly aliases, surfaces live DeepSeek release versions in the model picker (e.g., `DeepSeek-V4.1 Flash 1214` / `1017` / `0813` / `0731`), persists snapshots atomically to `~/.dsh/.ark-plan-catalog-cache.json` (`0600`), and filters multimodal models by subscription tier (Small / Medium / Large / Max).
 - **Dual Transport & Thinking-Effort Control**: Routes most models via the Responses API and Kimi K2.7 Code via Chat Completions, with per-model thinking-effort controls (`off` / `low` / `medium` / `high` / `max`), DSH 0.3 `developer` messages, sandboxed `offloaded` image path mapping, and assistant image projection.
 - **Server-Side Harness & External MCP**: Declares built-in server tools (`web_search`, `code_interpreter`, `web_extractor`) and external HTTPS MCP servers (`mcpServers`) with per-request `${credential:REF}` template expansion.
 - **Native Multimodal & Provider-Isolated Local Tools**: Supports Seedream (image), Seedance (video with reference images), Seed3D, embeddings, TTS, and ASR (`doubao-seed-asr-2.0`), plus opt-in local tools (`ark_generate_image`, `ark_generate_video`, `ark_text_to_speech`) scoped to the active provider via DSH 0.3 `tools.include` and PTC-compatible schemas.
@@ -45,7 +45,7 @@ Open the host's **Plugins** page (sidebar) or **Settings → Plugins**, open the
 github:Fushena/dsh-ark-agent-plan
 ```
 
-Append a tag to pin a release, e.g. `github:Fushena/dsh-ark-agent-plan#v1.1.10`. The host fetches the repository, installs it into the active profile and enables the bundle; with HMR on it goes live after a page refresh, otherwise restart the host.
+Append a tag to pin a release, e.g. `github:Fushena/dsh-ark-agent-plan#v1.1.11`. If the machine has no local `git` installed, paste the Release `.tgz` tarball URL instead (e.g. `https://github.com/Fushena/dsh-ark-agent-plan/releases/download/v1.1.11/dsh-ark-agent-plan-1.1.11.tgz`). The host fetches the package, installs it into the active profile and enables the bundle; with HMR on it goes live after a page refresh, otherwise restart the host.
 
 **B. Command line**
 
@@ -279,6 +279,11 @@ v1.1.10（2026-12-16，全量深度审计修复与稳定性优化）：
 - **动态目录与命名**：`lib/catalog.js` 支持动态列识别与 `qwen` 家族匹配、仅在官方文档未提供规格时回落旧缓存、持久化未过滤的原始模型列表并防全空清空、为显式 `extraModels`/`overrides` 保留独立去重键、同步升级 `maxTokens` 与内置种子 `doubao-seed-2.1-pro` 1M 上下文；`lib/model-display.js` 支持 8 位/ISO 日期后缀与动态跨年窗口。
 - **额度、路由、代理与超长流**：`index.js` 增加已落盘 Cookie 的启动期与周期性纯 Node 额度同步（驱动 headless 套餐过滤与缓存保鲜），瞬时刷新失败保留旧快照；`lib/quota.js` 为浏览器桥全部阶段贯通 `AbortSignal` 并归一化模型 ID 命中 `AFP_PRICING`；`lib/route-guard.js` 传递实际协议修 HTTPS 默认端口误判；`lib/proxy.js` 支持回环/`NO_PROXY` 绕过与非 HTTP 代理环境变量跳过续查；`lib/timeout.js` 改单定时器惰性重排并钳制 32 位上限。
 - **多模态、ASR 与 UI**：`lib/asr.js` 补齐分片发送续命、已中止信号预检与二进制错误帧（type 15）解码；`lib/ark-tools.js` / `lib/ark-api.js` / `lib/multimodal.js` / `lib/media-io.js` 严校图片 URL/data URL、支持 `file_url`、单定时器替代每轮 `AbortSignal.timeout`、空 prompt 预检与字节级流续命；`lib/client.js` 修复英文缩写、45s/90s 超时、Escape 关闭与 resize 锚点重测。
+
+v1.1.11（2026-12-16，DeepSeek 实际服务版本号展示与打包元信息完善）：
+- **模型选择器显示 DeepSeek 版本号**：`lib/catalog.js` 新增 `extractReleaseTag()` 与 `formatModelDisplayName()`，在探测验身阶段保留网关返回的真实 `servedModel`（并落盘至 `~/.dsh/.ark-plan-catalog-cache.json`，文档规格与旧缓存依次兜底）。对无日期别名的 DeepSeek 模型自动展示 4 位发布版本（如 `deepseek-v4.1-flash` → `DeepSeek-V4.1 Flash 1214`、`deepseek-v4.1-flash-economy` → `DeepSeek-V4.1 Flash Economy 1017`、`deepseek-v4-pro` → `DeepSeek-V4 Pro 0813`、`deepseek-v4-flash` → `DeepSeek-V4 Flash 0731`），同时保持上游路由 `model.id` 不变且完全尊重用户 `overrides[].name`。
+- **模型检索增强**：`lib/adapter.js` 在模型 `description` 中附带实际服务 `servedModel`（当与 `id` 不同时），在 DSH 模型搜索框中直接搜索 `1214` 或 `261214` 均可命中；同步补齐 `test/deep-audit-fixes.test.mjs` 离线回归测试。
+- **打包元信息与免 Git 安装包**：`package.json` 补齐 `keywords`、`repository`、`homepage`、`bugs` 标准元信息（为发布 npm 与接入插件市场索引就绪），并在 GitHub Release 附带 `dsh-ark-agent-plan-1.1.11.tgz` 预打包文件。
 
 测试用本机 DeepSeek Harness 内置运行时；其他安装路径用 `DSH_TEST_NODE` 指定。
 

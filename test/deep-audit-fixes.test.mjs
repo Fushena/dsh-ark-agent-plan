@@ -1210,3 +1210,98 @@ test('v1.1.10 深度审计回归：3参 offloaded 沙箱路径、Chat 卸载图�
   assert.equal(dl.timedOut(), false, '超过 32 位上限的 timeoutMs 钳制后不得立即误触发超时');
   dl.dispose();
 });
+
+test('DeepSeek 实际版本号动态展示：extractReleaseTag / formatModelDisplayName / served 优先 / 缓存持久化 / 不覆盖用户 override', async () => {
+  const { DynamicCatalog, extractReleaseTag, formatModelDisplayName } = await import('../lib/catalog.js');
+  const { ArkAgentPlanAdapter } = await import('../lib/adapter.js');
+
+  assert.equal(extractReleaseTag('deepseek-v4-1-flash-1214-261214'), '1214');
+  assert.equal(extractReleaseTag('deepseek-v4-1-flash-0115-270116'), '0115', '双日期尾段应优先保留上游 DeepSeek 发布号');
+  assert.equal(extractReleaseTag('deepseek-v4-1-flash-economy-261017'), '1017');
+  assert.equal(extractReleaseTag('deepseek-v4-pro-ga-260813'), '0813');
+  assert.equal(extractReleaseTag('deepseek-v4-flash-ga-260731'), '0731');
+  assert.equal(extractReleaseTag('deepseek-v4-1-flash-2026-12-14'), '1214');
+  assert.equal(extractReleaseTag('deepseek-v4-1-flash-261214-01'), '1214');
+  assert.equal(extractReleaseTag('deepseek-v4-pro-9999'), null);
+  assert.equal(extractReleaseTag('deepseek-v4.1-flash'), null);
+
+  assert.equal(formatModelDisplayName('deepseek-v4.1-flash', 'deepseek-v4-1-flash-1214-261214'), 'DeepSeek-V4.1 Flash 1214');
+  assert.equal(formatModelDisplayName('deepseek-v4.1-flash-economy', 'deepseek-v4-1-flash-economy-261017'), 'DeepSeek-V4.1 Flash Economy 1017');
+  assert.equal(formatModelDisplayName('deepseek-v4-pro', 'deepseek-v4-pro-ga-260813'), 'DeepSeek-V4 Pro 0813');
+  assert.equal(formatModelDisplayName('deepseek-v4-flash', 'deepseek-v4-flash-ga-260731'), 'DeepSeek-V4 Flash 0731');
+  assert.equal(formatModelDisplayName('deepseek-v4-1-flash-261214', 'deepseek-v4-1-flash-1214-261214'), 'DeepSeek-V4.1 Flash 261214', 'id 自身已含日期时不得重复附加版本号');
+  assert.equal(formatModelDisplayName('glm-5.4', 'glm-5-4-261123'), 'GLM-5.4', '非 DeepSeek 模型保持原有简洁展示名');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-ds-ver-'));
+  const cacheFile = path.join(tmpDir, 'catalog.json');
+  try {
+    const servedByModel = {
+      'deepseek-v4.1-flash': 'deepseek-v4-1-flash-1214-261214',
+      'deepseek-v4.1-flash-economy': 'deepseek-v4-1-flash-economy-261017',
+      'deepseek-v4-pro': 'deepseek-v4-pro-ga-260813',
+      'deepseek-v4-flash': 'deepseek-v4-flash-ga-260731',
+      'glm-5.4': 'glm-5-4-261123',
+    };
+    const ctx = { get: (n) => (n === 'credentials' ? { resolve: async () => ({ value: 'TEST_KEY' }) } : undefined) };
+    const fetchImpl = async (url, init = {}) => {
+      if (String(url).includes('docs.example.invalid')) {
+        return new Response(`
+          <table>
+            <tr><th>模型</th><th>能力</th><th>上下文窗口</th></tr>
+            <tr><td>deepseek-v4-1-flash-261017</td><td>深度思考 多模态理解</td><td>上下文窗口: 1024K 最大输出: 384K</td></tr>
+            <tr><td>glm-5-4-261123</td><td>深度思考 多模态理解</td><td>上下文窗口: 1024K 最大输出: 128K</td></tr>
+          </table>
+        `, { status: 200 });
+      }
+      const body = JSON.parse(init.body);
+      if (body.input === 'hi') {
+        return new Response(JSON.stringify({ model: servedByModel[body.model] ?? body.model }), { status: 200 });
+      }
+      return new Response('MissingParameter', { status: 400 });
+    };
+
+    const cat1 = new DynamicCatalog({
+      ctx,
+      probeUrl: 'https://ark.example.invalid/api/plan/v3/responses',
+      apiKeyCandidates: ['T'],
+      pluginName: 'test',
+      overrides: [{ id: 'deepseek-v4-pro', name: 'My Custom Pro' }],
+      docSources: ['https://docs.example.invalid/list'],
+      cacheFile,
+      fetchImpl,
+    });
+    await cat1.refresh();
+    // 网关实测 served（1214）优先于旧文档（261017）
+    assert.equal(cat1.find('deepseek-v4.1-flash')?.name, 'DeepSeek-V4.1 Flash 1214');
+    assert.equal(cat1.find('deepseek-v4.1-flash')?.servedModel, 'deepseek-v4-1-flash-1214-261214');
+    assert.equal(cat1.find('deepseek-v4.1-flash-economy')?.name, 'DeepSeek-V4.1 Flash Economy 1017');
+    assert.equal(cat1.find('deepseek-v4-flash')?.name, 'DeepSeek-V4 Flash 0731');
+    assert.equal(cat1.find('deepseek-v4-pro')?.name, 'My Custom Pro', '用户自定义 override.name 不得被覆盖');
+    assert.equal(cat1.find('glm-5.4')?.name, 'GLM-5.4');
+
+    const adapter = new ArkAgentPlanAdapter({
+      ctx, catalog: cat1, providerId: 'ark-agent-plan', displayName: 'Ark',
+      apiKeyCandidates: ['T'], endpoint: 'https://ark.example.invalid/api/plan/v3/responses',
+      harnessMode: { mode: 'auto' }, pluginName: 'test', defaultReasoning: 'high',
+    });
+    const listed = await adapter.listModels();
+    const flashListed = listed.find((m) => m.id === 'deepseek-v4.1-flash');
+    assert.equal(flashListed?.name, 'DeepSeek-V4.1 Flash 1214');
+    assert.ok(flashListed?.description.includes('deepseek-v4-1-flash-1214-261214'), 'description 应包含完整 servedModel 便于搜索与核对');
+
+    // 重启从磁盘动态快照加载：未刷新前也立即展示 DeepSeek 版本号，且磁盘未污染用户 override
+    const cat2 = new DynamicCatalog({
+      ctx,
+      probeUrl: 'https://ark.example.invalid/api/plan/v3/responses',
+      apiKeyCandidates: ['T'],
+      pluginName: 'test',
+      docSources: [],
+      cacheFile,
+    });
+    assert.equal(cat2.source, 'cache');
+    assert.equal(cat2.find('deepseek-v4.1-flash')?.name, 'DeepSeek-V4.1 Flash 1214');
+    assert.equal(cat2.find('deepseek-v4-pro')?.name, 'DeepSeek-V4 Pro 0813', '磁盘快照去掉 override 后仍应正确展示 0813 版本号');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
