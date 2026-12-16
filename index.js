@@ -3,7 +3,7 @@ import { RetryPolicySchema } from "@deepseek-ai/dsh-llm";
 import { DynamicCatalog, defaultCatalogCachePath } from "./lib/catalog.js";
 import { ArkAgentPlanAdapter, DEFAULT_RETRY_POLICY } from "./lib/adapter.js";
 import { normalizeHarnessMode } from "./lib/harness.js";
-import { ArkQuota, bridgeAvailable } from "./lib/quota.js";
+import { ArkQuota, bridgeAvailable, loadStoredCookie } from "./lib/quota.js";
 import { AFP_PRICING } from "./lib/pricing.js";
 import { createProxyFetch, redactProxyUrl } from "./lib/proxy.js";
 import { trustedRouteRequest } from "./lib/route-guard.js";
@@ -161,7 +161,7 @@ export function apply(ctx, config = {}) {
     String(config.apiKeyEnv || DEFAULT_KEY_CANDIDATES[0]),
     ...DEFAULT_KEY_CANDIDATES,
     ...(Array.isArray(config.extraKeyEnvs) ? config.extraKeyEnvs.map(String) : []),
-  ].filter((value, index, all) => all.indexOf(value) === index);
+  ].map((value) => value.trim()).filter(Boolean).filter((value, index, all) => all.indexOf(value) === index);
 
   const overrides = Array.isArray(config.models) ? config.models : [];
   const excludes = Array.isArray(config.excludeModels)
@@ -245,6 +245,22 @@ export function apply(ctx, config = {}) {
     if (updated) notifyCatalogUpdated();
     return updated;
   });
+  let lastPlanType = quota.peek()?.planType ?? null;
+  const syncPlanType = (result) => {
+    if (stopped || !result?.ok) return;
+    const nextPlan = result.data?.planType ?? null;
+    if (nextPlan && nextPlan !== lastPlanType) {
+      lastPlanType = nextPlan;
+      refreshCatalog().catch(() => {});
+    }
+  };
+  const refreshQuotaPureNode = () => {
+    if (stopped || !loadStoredCookie()) return Promise.resolve(null);
+    return quota.refresh({ force: true }).then((result) => {
+      syncPlanType(result);
+      return result;
+    }).catch(() => null);
+  };
 
   ctx.effect(() => {
     const handle = ctx.llm.registerAdapter([providerId], adapter);
@@ -280,7 +296,7 @@ export function apply(ctx, config = {}) {
         };
         const registry = {
           get: (toolName, scope) => (admits(scope) ? byName.get(toolName) : undefined),
-          getAll: (scope) => (admits(scope) ? tools : []),
+          getAll: (scope) => (admits(scope) ? [...tools] : []),
         };
         try {
           const handle = toolsSvc.include(registry);
@@ -324,13 +340,16 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => {
     refreshCatalog().catch(() => {});
+    refreshQuotaPureNode();
     const timer = makeTimer(() => { if (!stopped) refreshCatalog().catch(() => {}); }, refreshMinutes * 60_000);
+    const quotaTimer = makeTimer(() => { if (!stopped) refreshQuotaPureNode(); }, quotaRefreshMinutes * 60_000);
     return () => {
       stopped = true;
       lifetime.abort();
       quota.dispose();
       Promise.resolve(proxyFetch.close?.()).catch(() => {});
       clearTimer(timer);
+      clearTimer(quotaTimer);
     };
   }, "ark-agent-plan: catalog refresh");
 
@@ -362,9 +381,10 @@ export function apply(ctx, config = {}) {
               // 后端缓存过期才回源，避免每次打开面板都打控制台。
               // GET 一律不碰浏览器（allowBrowser 默认 false）；缓存过期也只走纯 Node。
               const result = peeked.stale ? await quota.refresh({ force: true }) : { ok: true, data: peeked };
+              syncPlanType(result);
               return json(res, 200, result.ok
                 ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, bridge: bridgeAvailable(), proxy: proxyLabel ?? null }
-                : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });
+                : { ok: false, provider: { id: providerId, name: displayName }, ...(peeked.ok ? { data: peeked } : {}), error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });
             }
             // 手动更新凭据：**唯一**允许碰浏览器的入口（用户显式点击触发）。
             if (req.method === "POST" && sub === "quota/login") {
@@ -372,6 +392,7 @@ export function apply(ctx, config = {}) {
                 force: true,
                 allowBrowser: config.allowBrowserForQuota !== false,
               });
+              syncPlanType(result);
               return json(res, 200, result.ok
                 ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, bridge: bridgeAvailable(), proxy: proxyLabel ?? null }
                 : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });
@@ -380,6 +401,7 @@ export function apply(ctx, config = {}) {
               // 普通刷新同样不许碰浏览器，只有用户点「更新凭据」才走 quota/login；
               // 但作为用户显式点击，绕过自动轮询的失败退避窗口立即回源。
               const result = await quota.refresh({ force: true, bypassBackoff: true });
+              syncPlanType(result);
               return json(res, 200, result.ok
                 ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, bridge: bridgeAvailable(), proxy: proxyLabel ?? null }
                 : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });

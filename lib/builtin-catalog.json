@@ -325,7 +325,7 @@
         "text",
         "image"
       ],
-      "contextWindow": 262144,
+      "contextWindow": 1048576,
       "maxTokens": 256000,
       "harnessTools": [
         "web_search",

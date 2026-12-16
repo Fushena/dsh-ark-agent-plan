@@ -19,12 +19,12 @@ test("quota.js opens browser tabs only inside the allowBrowser-guarded block", (
   // openConsoleTab / findConsoleTab 的调用必须落在 #doRefresh 里 allowBrowser 守卫之后。
   const guardIdx = quotaSrc.indexOf("if (!allowBrowser)");
   assert.ok(guardIdx > 0, "quota.js 必须有 allowBrowser 守卫");
-  const openIdx = quotaSrc.indexOf("await openConsoleTab()");
-  const findIdx = quotaSrc.indexOf("await findConsoleTab()");
+  const openIdx = quotaSrc.indexOf("await openConsoleTab(");
+  const findIdx = quotaSrc.indexOf("await findConsoleTab(");
   assert.ok(openIdx > guardIdx, "openConsoleTab 调用必须在 allowBrowser 守卫之后");
   assert.ok(findIdx > guardIdx, "findConsoleTab 调用必须在 allowBrowser 守卫之后");
   // 全文只允许这一处开标签（定时刷新路径不得再开）。
-  assert.equal(quotaSrc.split("await openConsoleTab()").length - 1, 1, "openConsoleTab 只能被调用一次");
+  assert.equal(quotaSrc.split("await openConsoleTab(").length - 1, 1, "openConsoleTab 只能被调用一次");
 });
 
 test("index.js grants browser access to exactly one route: POST quota/login", () => {

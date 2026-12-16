@@ -274,6 +274,12 @@ v1.1.9（2026-12-15，动态目录官方文档规格解析与新模型自动适�
 - `lib/catalog.js`：新增 `extractDocModelSpecs()`，在抓取火山方舟 `model-list` 官方清单时同步解析每款模型的真实**上下文窗口**、**最大输出**、**多模态视觉理解**与**深度思考**能力（自动跳过「即将下线」旧行并按日期取最新规格）。新发现模型（如 `doubao-seed-2.1-lite`、`glm-5.4`）和已升级的内置模型（如 `doubao-seed-2.1-pro` 升级至 1M 上下文）均自动获取最新官方规格，不再卡死在静态家族默认值。
 - `lib/catalog.js`：扩展 `friendlyAliasOf()` / `modelKey()` / `servedMatches()` 支持 4/6/8 位日期与连字符版本号（如 `glm-5-4` / `glm-5-4-261123` 自动派生点分友好别名 `glm-5.4` 并支持回落校验）；为动态发现的推理模型补齐 `defaultReasoningEffort`；离线刷新时保留上次动态快照已解析的规格避免回退。
 
+v1.1.10（2026-12-16，全量深度审计修复与稳定性优化）：
+- **DSH 0.3 沙箱与消息契约**：`lib/content.js` / `lib/chat.js` / `lib/adapter.js` 补齐 `resolveImageAttachmentAccess(attachments, mapHostPath, ref)` 三参调用并贯通 `fs.processPathFromHostPath`；Chat 路线（Kimi 等）支持 `offloaded` 图片与历史助手图片文本投影，不再抛 `UNSUPPORTED_CONTENT`。
+- **动态目录与命名**：`lib/catalog.js` 支持动态列识别与 `qwen` 家族匹配、仅在官方文档未提供规格时回落旧缓存、持久化未过滤的原始模型列表并防全空清空、为显式 `extraModels`/`overrides` 保留独立去重键、同步升级 `maxTokens` 与内置种子 `doubao-seed-2.1-pro` 1M 上下文；`lib/model-display.js` 支持 8 位/ISO 日期后缀与动态跨年窗口。
+- **额度、路由、代理与超长流**：`index.js` 增加已落盘 Cookie 的启动期与周期性纯 Node 额度同步（驱动 headless 套餐过滤与缓存保鲜），瞬时刷新失败保留旧快照；`lib/quota.js` 为浏览器桥全部阶段贯通 `AbortSignal` 并归一化模型 ID 命中 `AFP_PRICING`；`lib/route-guard.js` 传递实际协议修 HTTPS 默认端口误判；`lib/proxy.js` 支持回环/`NO_PROXY` 绕过与非 HTTP 代理环境变量跳过续查；`lib/timeout.js` 改单定时器惰性重排并钳制 32 位上限。
+- **多模态、ASR 与 UI**：`lib/asr.js` 补齐分片发送续命、已中止信号预检与二进制错误帧（type 15）解码；`lib/ark-tools.js` / `lib/ark-api.js` / `lib/multimodal.js` / `lib/media-io.js` 严校图片 URL/data URL、支持 `file_url`、单定时器替代每轮 `AbortSignal.timeout`、空 prompt 预检与字节级流续命；`lib/client.js` 修复英文缩写、45s/90s 超时、Escape 关闭与 resize 锚点重测。
+
 测试用本机 DeepSeek Harness 内置运行时；其他安装路径用 `DSH_TEST_NODE` 指定。
 
 ## License

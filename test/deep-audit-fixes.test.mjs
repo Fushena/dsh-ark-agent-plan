@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { Context } from '@deepseek-ai/cordis';
@@ -1082,4 +1083,130 @@ test('动态目录官方文档规格解析与新模型自动适配：1M 上下�
   assert.equal(glm54.contextWindow, 1048576);
   assert.equal(glm54.defaultReasoningEffort, 'high');
   assert.equal(catalog.find('glm-5-4'), undefined, '同族连字符旧 ID 应折叠去重');
+});
+
+test('v1.1.10 深度审计回归：3参 offloaded 沙箱路径、Chat 卸载图、HTTPS route-guard、代理 NO_PROXY、动态目录保活与 AFP 归一化', async () => {
+  const { buildRequestBody, formatOffloadedImage } = await import('../lib/content.js');
+  const { buildChatRequestBody } = await import('../lib/chat.js');
+  const { trustedRouteRequest } = await import('../lib/route-guard.js');
+  const { proxyFromEnv, shouldBypassProxy } = await import('../lib/proxy.js');
+  const { displayName, releaseDate } = await import('../lib/model-display.js');
+  const { DynamicCatalog, extractDocModelSpecs } = await import('../lib/catalog.js');
+  const { ArkQuota } = await import('../lib/quota.js');
+  const { AFP_PRICING } = await import('../lib/pricing.js');
+  const { resolveReasoningEffort } = await import('../lib/harness.js');
+  const { requestDeadline } = await import('../lib/timeout.js');
+
+  // 1) 3参 resolveImageAttachmentAccess + mapHostPath 在 Responses 与 Chat 路线均生效，且 Chat 投影历史助手图片
+  const fakeAtt = { imageHostPath: (ref) => `/host/uploads/${ref.id}.png` };
+  const mapHostPath = (p) => p.replace('/host/', '/sandbox/');
+  const offloadedText = formatOffloadedImage({ type: 'image', offloaded: true, attachment: { id: 'img1', mediaType: 'image/png' } }, fakeAtt, mapHostPath);
+  assert.ok(offloadedText.includes('/sandbox/uploads/img1.png'), `offloaded 文本应包含沙箱映射路径，实际：${offloadedText}`);
+
+  const textModel = { id: 'kimi-k2.7-code', input: ['text'], maxTokens: 8192, reasoning: false, transport: 'chat', harnessTools: [] };
+  const chatBody = await buildChatRequestBody({
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: '看图' }, { type: 'image', offloaded: true, attachment: { id: 'img1', mediaType: 'image/png' } }] },
+      { role: 'assistant', content: [{ type: 'image', attachment: { id: 'gen1', mediaType: 'image/png' } }] },
+    ],
+  }, textModel, undefined, fakeAtt, mapHostPath);
+  assert.ok(chatBody.messages[0].content.includes('/sandbox/uploads/img1.png'), 'Chat 路线应将 offloaded 图片投影为带沙箱路径的文本');
+  assert.ok(chatBody.messages[1].content.includes('/sandbox/uploads/gen1.png'), 'Chat 路线应将历史 assistant 图片投影为文本而非抛错');
+
+  const respBody = await buildRequestBody({
+    messages: [{ role: 'user', content: [{ type: 'image', offloaded: true, attachment: { id: 'img2', mediaType: 'image/png' } }] }],
+  }, { ...textModel, transport: 'responses' }, fakeAtt, [], undefined, [], mapHostPath);
+  assert.ok(respBody.input[0].content[0].text.includes('/sandbox/uploads/img2.png'));
+
+  // 2) HTTPS route-guard: Host: 127.0.0.1:80 vs Origin: https://127.0.0.1 必须被拒（80 != 443）
+  const httpsReq = {
+    socket: { remoteAddress: '127.0.0.1', encrypted: true },
+    headers: { host: '127.0.0.1:80', origin: 'https://127.0.0.1' },
+  };
+  assert.equal(trustedRouteRequest(httpsReq, '127.0.0.1', 'https').ok, false, 'HTTPS 下显式 :80 Host 不得匹配隐式 :443 Origin');
+
+  // 3) proxyFromEnv 跳过不支持的 socks5 并继续读取 HTTP_PROXY；shouldBypassProxy 放行回环与 NO_PROXY
+  const warnings = [];
+  const chosenProxy = proxyFromEnv(
+    { HTTPS_PROXY: 'socks5://user:secret@127.0.0.1:1080', HTTP_PROXY: 'http://127.0.0.1:7890' },
+    { logger: { warn: (m) => warnings.push(String(m)) } },
+  );
+  assert.equal(chosenProxy, 'http://127.0.0.1:7890', '遇到 socks5 时应继续查找后续可用的 HTTP 代理环境变量');
+  assert.ok(warnings.length > 0 && !warnings.join('\n').includes('secret'), '告警日志不得泄露代理密码');
+  assert.equal(shouldBypassProxy('http://127.0.0.1:3000/feed', {}), true);
+  assert.equal(shouldBypassProxy('https://api.internal.corp/v1', { NO_PROXY: '.internal.corp,localhost' }), true);
+  assert.equal(shouldBypassProxy('https://ark.cn-beijing.volces.com/api', { NO_PROXY: '.internal.corp' }), false);
+
+  // 4) model-display 支持 8 位与 ISO 日期后缀
+  assert.equal(displayName('deepseek-v4.1-flash-20261215'), 'DeepSeek-V4.1 Flash 20261215');
+  assert.equal(releaseDate('deepseek-v4.1-flash-20261215'), 20261215);
+  assert.equal(releaseDate('glm-5.4-2026-12-15'), 20261215);
+
+  // 5) DynamicCatalog：动态列顺序 + qwen 家族 + 原始快照隔离 excludes + 全空探测保活旧目录
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ark-v1110-'));
+  const cacheFile = path.join(tmpDir, 'catalog.json');
+  try {
+    const dynHtml = `
+      <table>
+        <tr><th>模型</th><th>上下文窗口</th><th>能力</th></tr>
+        <tr><td>qwen3-max-261215</td><td>上下文窗口: 1024K 最大输出: 128K</td><td>深度思考 多模态理解</td></tr>
+      </table>
+    `;
+    const parsedSpecs = extractDocModelSpecs(dynHtml);
+    assert.equal(parsedSpecs.get('qwen3-max')?.contextWindow, 1048576);
+    assert.equal(parsedSpecs.get('qwen3-max')?.maxTokens, 128000);
+    assert.equal(parsedSpecs.get('qwen3-max')?.supportsImage, true);
+
+    const ctx = { get: (n) => (n === 'credentials' ? { resolve: async () => ({ value: 'TEST_KEY' }) } : undefined) };
+    let all404 = false;
+    const cat = new DynamicCatalog({
+      ctx,
+      probeUrl: 'https://ark.example.invalid/api/plan/v3/responses',
+      apiKeyCandidates: ['T'],
+      pluginName: 'test',
+      excludes: ['glm-5.4'],
+      extraCandidates: ['glm-5-4-261123'],
+      docSources: ['https://docs.example.invalid/list'],
+      cacheFile,
+      fetchImpl: async (url, init = {}) => {
+        if (String(url).includes('docs.example.invalid')) return new Response(dynHtml, { status: 200 });
+        if (all404) return new Response('UnsupportedModel', { status: 404 });
+        const body = JSON.parse(init.body);
+        if (body.input === 'hi') return new Response(JSON.stringify({ model: body.model }), { status: 200 });
+        return new Response('MissingParameter', { status: 400 });
+      },
+    });
+    await cat.refresh();
+    const beforeCount = cat.snapshot().models.length;
+    assert.ok(beforeCount > 2);
+    // 落盘快照不得丢失被 excludes 排除的模型
+    const disk = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    assert.ok(disk.models.some((m) => m.id === 'glm-5.4' || m.id === 'glm-5-4-261123'), '磁盘原始快照必须保留被 excludes 隐藏的模型');
+    // 全 404 时不得清空目录至仅剩语音模型
+    all404 = true;
+    await cat.refresh();
+    assert.equal(cat.snapshot().models.length, beforeCount, '全空探测结果不得将已有目录抹空');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 6) AFP_PRICING 归一化查表（带日期连字符版本模型名）
+  const q = new ArkQuota({ afpPricing: AFP_PRICING, fetchImpl: async () => new Response('{}', { status: 500 }) });
+  q._setCacheForTest?.({
+    planType: 'medium',
+    windows: [{ key: 'fiveHour', quota: 1000, used: 0, remaining: 1000, percentUsed: 0, resetAt: Date.now() + 3600_000 }],
+  });
+  assert.ok(AFP_PRICING['glm-5.4'] && AFP_PRICING['doubao-seed-2.1-lite'], 'AFP_PRICING 应包含 glm-5.4 与 doubao-seed-2.1-lite');
+
+  // 7) resolveReasoningEffort 原型链防护
+  assert.throws(
+    () => resolveReasoningEffort({ reasoningEffort: 'toString' }, { id: 'test', reasoning: true, reasoningEfforts: ['high'], reasoningAliases: {} }),
+    /不支持推理档位/,
+  );
+
+  // 8) requestDeadline 32 位延迟上限钳制（不立即超时）
+  const dl = requestDeadline(undefined, 3_000_000_000);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(dl.timedOut(), false, '超过 32 位上限的 timeoutMs 钳制后不得立即误触发超时');
+  dl.dispose();
 });
