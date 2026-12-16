@@ -10,25 +10,25 @@
 
 ### 中文简介
 
-面向 **DeepSeek Harness (DSH 0.2.x)** 的火山引擎 **方舟（Ark）Agent Plan** 全功能模型路由与额度面板插件：
+面向 **DeepSeek Harness (DSH 0.2.x / 0.3.x)** 的火山引擎 **方舟（Ark）Agent Plan** 全功能模型路由与额度面板插件（已针对 **DSH 0.3.0-rc.2** 验证）：
 
-- **动态模型目录与套餐过滤**：从官方模型文档拉取候选池并按真实协议探测可用性，自动折叠别名/日期版本，按订阅套餐等级（Small / Medium / Large / Max）动态过滤可用多模态模型。
-- **双协议与深度思考控制**：主流模型走 Responses API，Kimi K2.7 Code 走 Chat Completions；按模型契约精确控制思考档位（`off` / `low` / `medium` / `high` / `max`）。
-- **内置工具与外部 MCP 集成**：支持服务端内置工具（`web_search`、`code_interpreter`、`web_extractor`）以及通过 `mcpServers` 声明外部 HTTPS MCP 服务（支持 `${credential:REF}` 凭据模板展开）。
-- **原生多模态与本地工具**：支持 Seedream 生图、Seedance 生视频（支持首帧/参考图）、Seed3D、Embedding、TTS 与 ASR 语音转写，并可选启用 `ark_generate_image`、`ark_generate_video`、`ark_text_to_speech` 本地工具。
-- **实时 AFP 额度徽标与面板**：输入框旁展示 5 小时窗口用量，点击查看 5h / 周 / 月三窗口余量与倒计时；同步间隔内按模型单价本地实时估账，首次收割 Cookie 后全程无需启动 Chrome。
-- **稳定与安全**：可配置空闲超时与重试策略、支持 HTTP/HTTPS 出站代理、内置 SSRF/逐跳 DNS/凭据脱敏防护。
+- **动态目录快照与官方文档规格解析**：从火山方舟 `model-list` 官方清单动态解析各模型的**上下文窗口**（如 `doubao-seed-2.1-pro`、`doubao-seed-2.1-lite`、`glm-5.4` 的 1M 上下文）、**最大输出**、**视觉多模态**与**深度思考**能力，自动派生友好别名（如 `glm-5-4-261123` → `glm-5.4`），原子持久化至 `~/.dsh/.ark-plan-catalog-cache.json`（`0600`），并按订阅套餐等级（Small / Medium / Large / Max）动态过滤多模态模型。
+- **双协议与深度思考控制**：主流模型走 Responses API，Kimi K2.7 Code 走 Chat Completions；按模型契约精确控制思考档位（`off` / `low` / `medium` / `high` / `max`），兼容 DSH 0.3 `developer` 消息、沙箱 `offloaded` 图片路径映射与历史助手图片文本投影。
+- **内置工具与外部 MCP 集成**：支持服务端内置工具（`web_search`、`code_interpreter`、`web_extractor`）以及通过 `mcpServers` 声明外部 HTTPS MCP 服务（支持 `${credential:REF}` 凭据模板单遍展开与私网/DNS SSRF 防护）。
+- **原生多模态与按需隔离本地工具**：支持 Seedream 生图、Seedance 生视频（支持首帧/参考图）、Seed3D、Embedding、TTS 与 ASR 语音转写，并可选启用 `ark_generate_image`、`ark_generate_video`、`ark_text_to_speech` 本地工具（DSH 0.3 通过 `tools.include` 按当前会话 provider 实时隔离，兼容 PTC schema）。
+- **实时 AFP 额度徽标与面板**：输入框旁展示 5 小时窗口用量，点击查看 5h / 周 / 月三窗口余量与倒计时；同步间隔内按模型单价本地实时估账，首次收割 Cookie 后启动与定时均走纯 Node 同步，全程无需启动 Chrome；无 `webServer` 的 headless/CLI/ACP profile 亦可正常激活。
+- **稳定与安全**：可配置空闲超时（单定时器惰性重排）与重试策略（含 `STREAM_CLOSED`）、支持 HTTP/HTTPS 出站代理（自动绕过回环与 `NO_PROXY`）、内置 HTTPS/TLS 路由守卫、SSRF/逐跳 DNS/凭据脱敏防护。
 
 ### English Overview
 
-A full-featured **Volcengine Ark Agent Plan** provider plugin for **DeepSeek Harness (DSH 0.2.x)**, authored and verified against the live gateway:
+A full-featured **Volcengine Ark Agent Plan** provider plugin for **DeepSeek Harness (DSH 0.2.x / 0.3.x)**, verified on **DSH 0.3.0-rc.2**:
 
-- **Dynamic Model Catalog & Tier Filtering**: Pulls candidates from official Ark model docs, probes live transport availability, folds dated aliases, and filters multimodal models automatically by your subscription tier (Small / Medium / Large / Max).
-- **Dual Transport & Thinking-Effort Control**: Routes most models via the Responses API and Kimi K2.7 Code via Chat Completions, with per-model thinking-effort controls (`off` / `low` / `medium` / `high` / `max`).
+- **Dynamic Catalog Snapshot & Official Doc Spec Parsing**: Parses live context windows (including 1M context on `doubao-seed-2.1-pro/lite` and `glm-5.4`), max output tokens, vision capabilities, and thinking support directly from Ark's official `model-list` docs, derives friendly aliases, persists snapshots atomically to `~/.dsh/.ark-plan-catalog-cache.json` (`0600`), and filters multimodal models by subscription tier (Small / Medium / Large / Max).
+- **Dual Transport & Thinking-Effort Control**: Routes most models via the Responses API and Kimi K2.7 Code via Chat Completions, with per-model thinking-effort controls (`off` / `low` / `medium` / `high` / `max`), DSH 0.3 `developer` messages, sandboxed `offloaded` image path mapping, and assistant image projection.
 - **Server-Side Harness & External MCP**: Declares built-in server tools (`web_search`, `code_interpreter`, `web_extractor`) and external HTTPS MCP servers (`mcpServers`) with per-request `${credential:REF}` template expansion.
-- **Native Multimodal & Opt-In Local Tools**: Supports Seedream (image), Seedance (video with reference images), Seed3D, embeddings, TTS, and ASR (`doubao-seed-asr-2.0`), plus opt-in local tools (`ark_generate_image`, `ark_generate_video`, `ark_text_to_speech`).
-- **Real-Time AFP Quota Badge & Panel**: Shows 5-hour window usage in the composer and 5h / weekly / monthly balances with live countdowns; ticks locally via per-model AFP pricing between console syncs, running Chrome-free after initial cookie bootstrap.
-- **Resilience & Security**: Configurable idle timeout and retry policy, HTTP/HTTPS outbound proxy support, and built-in SSRF, per-hop DNS, and credential-redaction guards.
+- **Native Multimodal & Provider-Isolated Local Tools**: Supports Seedream (image), Seedance (video with reference images), Seed3D, embeddings, TTS, and ASR (`doubao-seed-asr-2.0`), plus opt-in local tools (`ark_generate_image`, `ark_generate_video`, `ark_text_to_speech`) scoped to the active provider via DSH 0.3 `tools.include` and PTC-compatible schemas.
+- **Real-Time AFP Quota Badge & Panel**: Shows 5-hour window usage in the composer and 5h / weekly / monthly balances with live countdowns; ticks locally via per-model AFP pricing between console syncs, refreshes pure-Node on startup and schedule after initial cookie bootstrap (Chrome-free), and activates cleanly on headless/CLI/ACP profiles without `webServer`.
+- **Resilience & Security**: Configurable idle timeout and retry policy (including `STREAM_CLOSED`), HTTP/HTTPS outbound proxy with loopback & `NO_PROXY` bypass, HTTPS-aware route guard, and built-in SSRF, per-hop DNS, and credential-redaction guards.
 
 **Quick Install / 快速安装**: Paste `github:Fushena/dsh-ark-agent-plan` in the DSH **Plugins** page, or run `dsh plugin --profile desktop add github:Fushena/dsh-ark-agent-plan`.
 
@@ -45,7 +45,7 @@ Open the host's **Plugins** page (sidebar) or **Settings → Plugins**, open the
 github:Fushena/dsh-ark-agent-plan
 ```
 
-Append a tag to pin a release, e.g. `github:Fushena/dsh-ark-agent-plan#v1.0.4`. The host fetches the repository, installs it into the active profile and enables the bundle; with HMR on it goes live after a page refresh, otherwise restart the host.
+Append a tag to pin a release, e.g. `github:Fushena/dsh-ark-agent-plan#v1.1.10`. The host fetches the repository, installs it into the active profile and enables the bundle; with HMR on it goes live after a page refresh, otherwise restart the host.
 
 **B. Command line**
 
@@ -68,9 +68,7 @@ or ask a DSH agent to call `plugin_manager` → `install_bundle` with the clone'
 
 ## 前置条件与平台支持 / Prerequisites
 
-- **DSH 版本**：针对 DeepSeek Harness **0.2.2-rc.1** 开发与验证；peer 依赖
-  `@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-credentials` 范围为
-  `^0.2.1-rc.5 || ^0.2.2-rc.1`（0.2.1-rc.5 至 0.2.2-rc.x 均可安装）。
+- **DSH 版本**：兼容 DeepSeek Harness **0.2.x / 0.3.x**（已针对 **0.3.0-rc.2** 开发与验证）；`engines.dsh` 与 `@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-credentials` peer 依赖范围为 `>=0.2.1-rc.5 <0.4.0-0`，`webServer` 与 `tools` 均为可选依赖（headless/CLI/ACP profile 亦可正常激活）。
 - **账号**：需要火山引擎 Ark **Agent Plan** 订阅，并在 Settings → Models 配置凭据引用
   `ARK_AGENT_PLAN_CN_API_KEY`；缺失时请求报 `MISSING_CREDENTIAL`。
 - **额度面板前置**：首次凭据 bootstrap 依赖第三方插件
@@ -84,12 +82,12 @@ or ask a DSH agent to call `plugin_manager` → `install_bundle` with the clone'
 
 ## Features
 
-- Native model-picker integration through `registerConfigurableProviders` + `registerAdapter` (the visibility pattern verified working in DSH 0.2.2-rc.1).
-- **Full dynamic model catalog**: the Agent Plan has no `/models` endpoint and its key cannot call the standard Ark v3 APIs, so discovery works in two stages —
-  1. fetch the official Ark model-list documentation as the authoritative candidate pool (name guessing is not viable: the gateway silently falls back on unknown variants, e.g. `glm-5-2` resolves to `glm-5.3`);
+- Native model-picker integration through `registerConfigurableProviders` + `registerAdapter` (verified on DSH 0.2.x and 0.3.0-rc.2; emits public `llm/models-updated` on catalog changes).
+- **Full dynamic model catalog with snapshot persistence & official doc spec parsing**: the Agent Plan has no `/models` endpoint and its key cannot call the standard Ark v3 APIs, so discovery works in two stages —
+  1. fetch the official Ark `model-list` documentation as the authoritative candidate pool and parse live **context window**, **max output tokens**, **vision support**, and **thinking capability** directly from the doc tables (automatically skipping deprecated rows and taking the newest dated spec; name guessing is not viable because the gateway silently falls back on unknown variants);
   2. probe candidates with the same transport used for invocation, including `/responses`, `/chat/completions`, `/images/generations`, and `/contents/generations/tasks`, carrying only `model`. `404 UnsupportedModel` means unavailable, and `400 MissingParameter` means the name is recognized. The speech catalog uses published Agent Plan IDs because the separate speech service has no model-only probe.
 
-  Alias and dated ids are folded into one entry per model (`deepseek-v4.1-flash` ≡ `deepseek-v4-1-flash-261017`), preferring the friendly alias. Refreshes on a timer; failures keep the last good catalog.
+  Alias and dated ids are folded into one entry per model (`deepseek-v4.1-flash` ≡ `deepseek-v4-1-flash-261017`, `glm-5.4` ≡ `glm-5-4-261123`), preferring the friendly alias. Successful snapshots persist atomically (`0600`) to `~/.dsh/.ark-plan-catalog-cache.json` for instant restart recovery; empty/failed refreshes keep the last good catalog.
 - **Thinking-effort control** per model contract (`off/low/high/max` on V4.1 Flash, five tiers on V4 Pro/Flash, no-off on GLM/Kimi), including the explicit `thinking.type` toggle the gateway requires for V4.1 Flash / Seed 2.1 Turbo.
 - **Harness capabilities**: server-side built-in tools declared through the Responses `tools` array — `web_search`, `code_interpreter`, `web_extractor` (verified to produce `web_search_call` items). Activity is rendered into the transcript as Markdown.
 - **Quota badge & panel** (ChatGPT-style): the composer shows `Medium · 66.8%` — that figure is the **5-hour window's** used percentage (not the busiest of the three windows), matching what users watch while a session is running; clicking opens a panel with the 5-hour / weekly / monthly Agent Plan AFP quotas — remaining vs total, percent used, and a live reset countdown. Data comes from the console's `GetAgentPlanAFPUsage` endpoint, which the plan API key cannot reach (401).
@@ -121,8 +119,10 @@ or ask a DSH agent to call `plugin_manager` → `install_bundle` with the clone'
 | `extraModels` | Extra candidate ids to probe beyond the official list. |
 | `modelListUrls` | Override the official documentation URLs used as the candidate pool. |
 | `catalogRefreshMinutes` | Probe interval (default 30). |
-| `quotaRefreshMinutes` | Quota cache TTL (default 5). |
-| `proxy` | Outbound proxy for quota/catalog/model requests. Empty = read `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`; `none`/`off`/`direct` = force direct; http/https only (socks unsupported). |
+| `quotaRefreshMinutes` | Quota cache TTL & pure-Node background refresh interval in minutes (default 5). |
+| `requestTimeoutMs` | Idle timeout in ms (resets on every incoming chunk; default `120000`, min `1000`). |
+| `retryPolicy` | Retry policy forwarded to host `llm-retry` (default `maxRetries: 2`, includes `STREAM_CLOSED`). |
+| `proxy` | Outbound proxy for quota/catalog/model requests. Empty = read `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (skips unsupported schemes like `socks5://` and continues to next var); `none`/`off`/`direct` = force direct; automatically bypasses loopback and `NO_PROXY` hosts. |
 | `mcpServers` | Array of MCP server declarations injected into the Responses API `tools` array. Each item: `{ server_url, server_label?, headers?, allowed_tools?, require_approval? }`. `server_url` is required, https-only, private/loopback addresses rejected. `headers` values may use `${credential:REF}` templates (resolved per request via the credential service / env). See [Ark MCP docs](https://www.volcengine.com/docs/82379/1851307). |
 | `imageGeneration.enabled` | Register `ark_generate_image` DSH tool. Requires `imageGeneration.model` (endpoint id) and a standard Ark API key. |
 | `imageGeneration.model` | Seedream endpoint id (e.g. `ep-2025xxxx-xxxx`). |
