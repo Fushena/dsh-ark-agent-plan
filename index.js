@@ -41,6 +41,8 @@ export const Config = z.object({
   requestTimeoutMs: z.number().min(1_000).default(120_000).description("空闲超时（毫秒，不是总时长）：多久没有新字节算卡死。"),
   // 请求重试策略（交给宿主 llm-retry 执行）：默认 2 次重试并在可重试码中补充 STREAM_CLOSED。
   retryPolicy: RetryPolicySchema.default({ ...DEFAULT_RETRY_POLICY }).description("请求重试策略（交给宿主 llm-retry 执行），默认 2 次重试并允许对 STREAM_CLOSED 重试。"),
+  // 前缀缓存路由键：按 sessionId 派生稳定 prompt_cache_key 提升前缀缓存命中率，拒收路由自动静默回退。
+  promptCacheKey: z.boolean().default(true).description("向方舟 API 发送由 sessionId 派生的匿名 prompt_cache_key 提升前缀缓存命中率；遇到不支持该字段的路由会自动静默回退。"),
 
   // ── Ark Responses API 的 MCP tools 声明 ────────────────────────────
   // 声明后 Ark 服务端会代替模型调用外部 MCP server，与内置工具（web_search 等）
@@ -210,6 +212,7 @@ export function apply(ctx, config = {}) {
     harnessMode, pluginName: name, defaultReasoning, quota, fetchImpl: proxyFetch,
     requestTimeoutMs: config.requestTimeoutMs,
     retryPolicy: config.retryPolicy,
+    promptCacheKey: config.promptCacheKey !== false,
     mcpServers: config.mcpServers,
     speechAttachment: speech.attachment,
     media: {
@@ -225,10 +228,13 @@ export function apply(ctx, config = {}) {
     },
   });
 
-  // 与 qwen-token-plan-full 相同的可见性注册模式（DSH 0.2.x 已验证）。
+  // 向 DSH 模型管理与设置页注册可配置 provider（DSH 0.2.x / 0.3.x 均兼容）。
   ctx.llm.registerConfigurableProviders([{
     provider: providerId,
     displayName,
+    declared: false,
+    defaultBaseURL: endpoint,
+    nativeAuth: { env: apiKeyCandidates, oauth: false },
     settingsNs: ctx.fiber.entry?.options.id ?? "ark-agent-plan",
     settingsPath: [],
   }]);

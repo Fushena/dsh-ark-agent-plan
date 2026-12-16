@@ -11,7 +11,7 @@
 
 ### 中文简介
 
-面向 **DeepSeek Harness (DSH 0.2.x / 0.3.x)** 的火山引擎 **方舟（Ark）Agent Plan** 全功能模型路由与额度面板插件（已针对 **DSH 0.3.0-rc.2** 验证）：
+面向 **DeepSeek Harness (DSH 0.2.x / 0.3.x)** 的火山引擎 **方舟（Ark）Agent Plan** 全功能模型路由与额度面板插件（已针对 **DSH 0.3.0-rc.3** 验证）：
 
 - **动态目录快照与官方文档规格解析**：从火山方舟 `model-list` 官方清单动态解析各模型的**上下文窗口**（如 `doubao-seed-2.1-pro`、`doubao-seed-2.1-lite`、`glm-5.4` 的 1M 上下文）、**最大输出**、**视觉多模态**与**深度思考**能力，自动派生友好别名（如 `glm-5-4-261123` → `glm-5.4`）并在模型选择器中自动标注 DeepSeek 线上实际路由版本号（如 `DeepSeek-V4.1 Flash 1214` / `1017` / `0813` / `0731`），原子持久化至 `~/.dsh/.ark-plan-catalog-cache.json`（`0600`），并按订阅套餐等级（Small / Medium / Large / Max）动态过滤多模态模型。
 - **双协议与深度思考控制**：主流模型走 Responses API，Kimi K2.7 Code 走 Chat Completions；按模型契约精确控制思考档位（`off` / `low` / `medium` / `high` / `max`），兼容 DSH 0.3 `developer` 消息、沙箱 `offloaded` 图片路径映射与历史助手图片文本投影。
@@ -22,7 +22,7 @@
 
 ### English Overview
 
-A full-featured **Volcengine Ark Agent Plan** provider plugin for **DeepSeek Harness (DSH 0.2.x / 0.3.x)**, verified on **DSH 0.3.0-rc.2**:
+A full-featured **Volcengine Ark Agent Plan** provider plugin for **DeepSeek Harness (DSH 0.2.x / 0.3.x)**, verified on **DSH 0.3.0-rc.3**:
 
 - **Dynamic Catalog Snapshot & Official Doc Spec Parsing**: Parses live context windows (including 1M context on `doubao-seed-2.1-pro/lite` and `glm-5.4`), max output tokens, vision capabilities, and thinking support directly from Ark's official `model-list` docs, derives friendly aliases, surfaces live DeepSeek release versions in the model picker (e.g., `DeepSeek-V4.1 Flash 1214` / `1017` / `0813` / `0731`), persists snapshots atomically to `~/.dsh/.ark-plan-catalog-cache.json` (`0600`), and filters multimodal models by subscription tier (Small / Medium / Large / Max).
 - **Dual Transport & Thinking-Effort Control**: Routes most models via the Responses API and Kimi K2.7 Code via Chat Completions, with per-model thinking-effort controls (`off` / `low` / `medium` / `high` / `max`), DSH 0.3 `developer` messages, sandboxed `offloaded` image path mapping, and assistant image projection.
@@ -46,7 +46,7 @@ Open the host's **Plugins** page (sidebar) or **Settings → Plugins**, click **
 dsh-ark-agent-plan
 ```
 
-DSH automatically resolves via npm / `npmmirror` (fast in mainland China, supports pre-install preview and one-click updates). Pin a version with `dsh-ark-agent-plan@1.1.12`, or fall back to GitHub (`github:Fushena/dsh-ark-agent-plan#v1.1.12`) / Release `.tgz` URL if needed. With HMR on it goes live after a page refresh, otherwise restart the host.
+DSH automatically resolves via npm / `npmmirror` (fast in mainland China, supports pre-install preview and one-click updates). Pin a version with `dsh-ark-agent-plan@1.1.13`, or fall back to GitHub (`github:Fushena/dsh-ark-agent-plan#v1.1.13`) / Release `.tgz` URL if needed. With HMR on it goes live after a page refresh, otherwise restart the host.
 
 **B. Command line**
 
@@ -69,7 +69,7 @@ or ask a DSH agent to call `plugin_manager` → `install_bundle` with the clone'
 
 ## 前置条件与平台支持 / Prerequisites
 
-- **DSH 版本**：兼容 DeepSeek Harness **0.2.x / 0.3.x**（已针对 **0.3.0-rc.2** 开发与验证）；`engines.dsh` 与 `@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-credentials` peer 依赖范围为 `>=0.2.1-rc.5 <0.4.0-0`，`webServer` 与 `tools` 均为可选依赖（headless/CLI/ACP profile 亦可正常激活）。
+- **DSH 版本**：兼容 DeepSeek Harness **0.2.x / 0.3.x**（已针对 **0.3.0-rc.3** 开发与验证）；`engines.dsh` 与 `@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-credentials` peer 依赖范围为 `>=0.2.1-rc.5 <0.4.0-0`，`webServer` 与 `tools` 均为可选依赖（headless/CLI/ACP profile 亦可正常激活）。
 - **账号**：需要火山引擎 Ark **Agent Plan** 订阅，并在 Settings → Models 配置凭据引用
   `ARK_AGENT_PLAN_CN_API_KEY`；缺失时请求报 `MISSING_CREDENTIAL`。
 - **额度面板前置**：首次凭据 bootstrap 依赖第三方插件
@@ -123,6 +123,7 @@ or ask a DSH agent to call `plugin_manager` → `install_bundle` with the clone'
 | `quotaRefreshMinutes` | Quota cache TTL & pure-Node background refresh interval in minutes (default 5). |
 | `requestTimeoutMs` | Idle timeout in ms (resets on every incoming chunk; default `120000`, min `1000`). |
 | `retryPolicy` | Retry policy forwarded to host `llm-retry` (default `maxRetries: 2`, includes `STREAM_CLOSED`). |
+| `promptCacheKey` | Send a session-derived anonymized `prompt_cache_key` to improve prefix KV cache hit rate; routes rejecting the field auto-fallback silently (default `true`). |
 | `proxy` | Outbound proxy for quota/catalog/model requests. Empty = read `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` (skips unsupported schemes like `socks5://` and continues to next var); `none`/`off`/`direct` = force direct; automatically bypasses loopback and `NO_PROXY` hosts. |
 | `mcpServers` | Array of MCP server declarations injected into the Responses API `tools` array. Each item: `{ server_url, server_label?, headers?, allowed_tools?, require_approval? }`. `server_url` is required, https-only, private/loopback addresses rejected. `headers` values may use `${credential:REF}` templates (resolved per request via the credential service / env). See [Ark MCP docs](https://www.volcengine.com/docs/82379/1851307). |
 | `imageGeneration.enabled` | Register `ark_generate_image` DSH tool. Requires `imageGeneration.model` (endpoint id) and a standard Ark API key. |
@@ -289,6 +290,16 @@ v1.1.11（2026-12-16，DeepSeek 实际服务版本号展示与打包元信息完
 v1.1.12（2026-12-16，正式发布至 npm）：
 - `package.json`：新增 `author` 与 `publishConfig`（`registry: https://registry.npmjs.org/`、`access: public`），正式上架 npm 公共仓库 `dsh-ark-agent-plan`（支持 DSH 国内 `npmmirror` 免 Git 直装、安装前预览与内置一键升级）。
 - `README.md`：更新安装说明与 npm 徽标，首选直接输入包名 `dsh-ark-agent-plan` 安装，同时保留 GitHub / `.tgz` / 本地目录方式。
+
+v1.1.13（2026-12-16，Token 深度节流、DSH 0.3.0-rc.3 全面适配与原生主题修复）：
+- **大幅降低日常与后台 Token / 额度消耗**：
+  - `lib/image-policy.js` / `lib/content.js` / `lib/chat.js` / `lib/adapter.js`：接入 DSH 0.3 `attachments.readImageRequest()` 自动按预算（长边 ≤2000px、单图 ≤1MB）缩放请求图片（0.2.x 回退 `readImage`），实现 `imageRequestTarget` 与 `imageRequestPricing` 精准视觉 Token 计量；超单次预算自动抛 `IMAGE_OFFLOAD_REQUIRED` 配合宿主无感卸载最旧图片；Chat 路线新增视觉 `image_url` 支持。
+  - `lib/adapter.js` / `lib/content.js` / `lib/chat.js` / `lib/harness.js`：对话模型声明 `systemPromptUpdate: "in-history"` 并将对话中段 `system`/`developer` 增量投影为 `<system-reminder>` 用户消息，配合按 `sessionId` 派生的匿名 `prompt_cache_key`（拒收路由 400/422 自动去键自愈）最大化前缀 KV 缓存命中；`compaction` 复用原对话工具与思考前缀保护热缓存；`session-title`/`timeline-report` 独立辅助调用自动禁止注入内置工具与外部 MCP 并压低至最低思考档位（尊重 GLM/Kimi 的 `rejectedReasoningEfforts`）；Chat 路线自动裁剪已完成旧轮次 `reasoning_content`；压缩 `formatHarnessActivity` URL 与日志长度。
+  - `lib/catalog.js`：`verifyIdentity` 身份校验为思考模型关闭/降档思考，重启读取 6 小时内磁盘快照直接复用已校验 `servedModel` 缓存，免去每次重启重复发 15+ 付费探测。
+- **DSH 0.3.0-rc.3 全面适配与原生主题 UI 修复**：
+  - `lib/client.js`：修复此前引用不存在的 `--dsh-surface-raised`/`--dsh-text-primary` 导致浅色主题始终黑底的问题，全面改用 DSH 原生 `--dsw-specific-menu` / `--dsw-alias-*` / `body[data-ds-dark-theme]` 主题变量（完美适配浅色、深色与 `dsh-opencode-palette`）；接入 `useProjection("modelSelection")` 与 `useDocumentPortal()` 消除流式输出期间的全页 `MutationObserver` 开销（0.2.x 自动回退），页面隐藏自动暂停轮询。
+  - `lib/adapter.js` / `lib/responses-sse.js` / `lib/ark-tools.js` / `index.js` / `package.json`：实现 `prepareCall()` 原子快照绑定、`listModels()` 原生 DSH 0.3 `badge`（省额/多模态/视觉等，同时保留完整 `servedModel` 检索）、`usage.totalTokens` 透传、三项本地多模态工具声明 `isConcurrencySafe`、`registerConfigurableProviders` 补齐 `defaultBaseURL`/`nativeAuth`、`package.json` 补齐 `icon` 与 `dsh.manifestVersion: 1`。
+  - **验证**：新增 `test/dsh-optimization.test.mjs`（5 项端到端与回归用例），20 个测试文件全部通过。
 
 测试用本机 DeepSeek Harness 内置运行时；其他安装路径用 `DSH_TEST_NODE` 指定。
 
