@@ -7,6 +7,7 @@ import { ArkQuota, bridgeAvailable, loadStoredCookie } from "./lib/quota.js";
 import { AFP_PRICING } from "./lib/pricing.js";
 import { createProxyFetch, redactProxyUrl } from "./lib/proxy.js";
 import { trustedRouteRequest } from "./lib/route-guard.js";
+import { handleCredentialRoute } from "./lib/credential-route.js";
 import { createArkTools } from "./lib/ark-tools.js";
 import { createSpeechInput } from "./lib/asr.js";
 
@@ -345,6 +346,17 @@ export function apply(ctx, config = {}) {
   }
 
   ctx.effect(() => {
+    if (typeof ctx.on !== "function") return () => {};
+    const watchedRefs = new Set(apiKeyCandidates);
+    const onCredUpdate = (ref) => {
+      if (stopped || !watchedRefs.has(String(ref ?? ""))) return;
+      refreshCatalog().catch(() => {});
+    };
+    const off = ctx.on("credentials/reference-updated", onCredUpdate);
+    return () => { try { if (typeof off === "function") off(); else ctx.off?.("credentials/reference-updated", onCredUpdate); } catch { /* best effort */ } };
+  }, "ark-agent-plan: credential watcher");
+
+  ctx.effect(() => {
     refreshCatalog().catch(() => {});
     refreshQuotaPureNode();
     const timer = makeTimer(() => { if (!stopped) refreshCatalog().catch(() => {}); }, refreshMinutes * 60_000);
@@ -378,8 +390,10 @@ export function apply(ctx, config = {}) {
             // 所有路由分支之前先过守卫（含 404 分支，避免路径枚举）。
             if (!trustedRequest(req, bindHost, protocol)) return json(res, 403, { error: "forbidden" });
             let sub = "";
+            let parsedUrl = null;
             try {
-              sub = new URL(req.url ?? "/", "http://localhost").pathname
+              parsedUrl = new URL(req.url ?? "/", "http://localhost");
+              sub = parsedUrl.pathname
                 .slice(ROUTE_PREFIX.length).replace(/^\/+/, "");
             } catch { /* keep "" */ }
             if (req.method === "GET" && (sub === "quota" || sub === "")) {
@@ -411,6 +425,32 @@ export function apply(ctx, config = {}) {
               return json(res, 200, result.ok
                 ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, bridge: bridgeAvailable(), proxy: proxyLabel ?? null }
                 : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, bridge: bridgeAvailable(), proxy: proxyLabel ?? null });
+            }
+            if (sub === "credentials") {
+              const primaryRef = apiKeyCandidates[0] || DEFAULT_KEY_CANDIDATES[0];
+              const imageRef = String(config.imageGeneration?.apiKeyEnv || "ARK_API_KEY").trim() || "ARK_API_KEY";
+              const videoRef = String(config.videoGeneration?.apiKeyEnv || "ARK_API_KEY").trim() || "ARK_API_KEY";
+              const ttsRef = String(config.tts?.apiKeyEnv || primaryRef).trim() || primaryRef;
+              const credentialEntries = [
+                { id: "primary", ref: primaryRef, required: true, kind: "agent-plan" },
+                { id: "ark-v3", ref: imageRef, required: false, kind: "ark-v3" },
+                ...(videoRef !== imageRef ? [{ id: "ark-v3-video", ref: videoRef, required: false, kind: "ark-v3-video" }] : []),
+                ...(ttsRef !== primaryRef ? [{ id: "tts", ref: ttsRef, required: false, kind: "tts" }] : []),
+              ];
+              return await handleCredentialRoute({
+                req,
+                res,
+                url: parsedUrl,
+                ctx,
+                pluginName: name,
+                logger: ctx.logger,
+                entries: credentialEntries,
+                onChanged(ref) {
+                  if (!stopped && apiKeyCandidates.includes(ref)) {
+                    refreshCatalog().catch(() => {});
+                  }
+                },
+              });
             }
             return json(res, 404, { error: "not found" });
           },

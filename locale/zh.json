@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "火山方舟 Agent Plan",
-    "description": "火山方舟 Agent Plan 全功能路由（支持 DSH 0.2.x / 0.3.x）：动态目录快照与官方文档规格解析、思考档位控制、内置工具与外部 MCP、原生多模态及 5h/周/月 AFP 实时额度面板。"
+    "description": "接入火山方舟 Ark Agent Plan 对话与多模态模型、思考强度控制、内置搜索与代码解释器、外部 MCP 及实时额度面板。",
+    "detail": "locale/detail.zh.md"
   }
 }

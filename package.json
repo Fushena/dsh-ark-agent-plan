@@ -1,7 +1,7 @@
 {
   "name": "dsh-ark-agent-plan",
-  "version": "1.1.13",
-  "description": "Volcengine Ark Agent Plan provider for DeepSeek Harness (DSH 0.2.x / 0.3.x): persistent dynamic catalog with official doc spec parsing & live DeepSeek release version display, thinking-effort control, server-side harness & external MCP tools, native multimodal & opt-in image/video/TTS tools, and live AFP quota panel.",
+  "version": "1.1.14",
+  "description": "接入火山方舟 Ark Agent Plan 对话与多模态模型、思考强度控制、内置搜索与代码解释器、外部 MCP 及实时额度面板。",
   "author": "Fushena",
   "keywords": [
     "dsh-plugin",
@@ -37,6 +37,7 @@
     "index.js",
     "cordis.patch.yml",
     "locale/*.json",
+    "locale/*.md",
     "icon.svg",
     "lib/*.js",
     "lib/*.json",

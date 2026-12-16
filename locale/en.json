@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "Volcengine Ark Agent Plan",
-    "description": "Volcengine Ark Agent Plan provider for DSH 0.2.x / 0.3.x: dynamic catalog snapshots with official doc spec parsing, thinking-effort control, built-in & external MCP tools, native multimodal, and live AFP quota panel."
+    "description": "Connects Volcengine Ark Agent Plan chat & multimodal models, thinking-effort control, built-in web search & code interpreter, external MCP servers, and live quota tracking.",
+    "detail": "locale/detail.en.md"
   }
 }
