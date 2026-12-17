@@ -130,4 +130,32 @@ const openText = [
   assert.ok(textOf(chunks).includes('ok'), '正常文本不受影响');
 }
 
-console.log('sse.test.mjs: 全部断言通过（#1 未闭合块/终止事件 + #3 活动项去重 + 审计#1 进行中事件续命信号）');
+
+await (async () => {
+  const { iterateSse } = await import("../lib/responses-sse.js");
+  const { chatToDshChunks } = await import("../lib/chat.js");
+  const collect = async (stream) => {
+    const out = [];
+    for await (const item of stream) out.push(item);
+    return out;
+  };
+  const event = 'data: {"text":"中文"}';
+  const bytes = new TextEncoder().encode(event + "\r\n\r\n");
+  const fragmented = new ReadableStream({ start(c) {
+    for (const byte of bytes) c.enqueue(Uint8Array.of(byte));
+    c.close();
+  } });
+  const parse = (body, cap) => collect(iterateSse(body, undefined, undefined, cap));
+  assert.deepEqual(await parse(fragmented, bytes.length - 4), [{ text: "中文" }]);
+  const malformed = (e) => e.code === "MALFORMED_RESPONSE";
+  await assert.rejects(parse(new Response(event).body, event.length), malformed);
+  assert.deepEqual(await parse(new Response(": keepalive\n\ndata: ping\n\n" + event + "\n\n" + event).body, bytes.length - 4),
+    [{ text: "中文" }, { text: "中文" }]);
+  await assert.rejects(parse(new Response('data: {"unfinished":').body), malformed);
+  await assert.rejects(parse(new Response(Uint8Array.of(0xff, 10, 10)).body), malformed);
+  await assert.rejects(collect(responsesToDshChunks(new Response('data: {"type":\n\n').body)), malformed);
+  const broken = 'data: {"choices":[{"delta":{"content":"请"}}]}\n\ndata: {"choices":[{"delta":{"content":"不要"}}]\n\ndata: {"choices":[{"delta":{"content":"关机"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+  await assert.rejects(collect(chatToDshChunks(new Response(broken).body)), malformed);
+})();
+
+console.log('sse.test.mjs: 全部断言通过');

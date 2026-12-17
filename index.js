@@ -428,16 +428,21 @@ export function apply(ctx, config = {}) {
               sub = parsedUrl.pathname
                 .slice(ROUTE_PREFIX.length).replace(/^\/+/, "");
             } catch { /* keep "" */ }
-            if (req.method === "GET" && (sub === "quota" || sub === "")) {
-              const peeked = quota.peek();
-              // 后端缓存过期才回源；全程走官方 OpenAPI（AK/SK 或 OAuth STS），绝不碰浏览器或 Cookie。
-              const result = peeked.stale ? await quota.refresh({ force: true }) : { ok: true, data: peeked };
-              syncPlanType(result);
+            const manualRefresh = req.method === "POST" && sub === "quota/refresh";
+            if (manualRefresh || (req.method === "GET" && (sub === "quota" || sub === ""))) {
+              const result = manualRefresh || quota.peek().stale
+                ? await quota.refresh({ force: true, bypassBackoff: manualRefresh })
+                : { ok: true };
               const auth = await quota.authState();
+              // authState 等待期间也可能发生凭据切换，响应只用当前缓存。
               const latest = quota.peek();
-              return json(res, 200, result.ok
-                ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, auth, proxy: proxyLabel ?? null }
-                : { ok: false, provider: { id: providerId, name: displayName }, ...(latest.ok ? { data: latest } : {}), error: result.error, auth, proxy: proxyLabel ?? null });
+              const data = auth.mode !== "none" && latest.ok ? latest : null;
+              const ok = result.ok && data !== null;
+              if (ok) syncPlanType({ ok, data });
+              return json(res, 200, {
+                ok, provider: { id: providerId, name: displayName }, data, auth, proxy: proxyLabel ?? null,
+                ...(ok ? {} : { error: result.error ?? latest.error ?? "额度请求已失效" }),
+              });
             }
             // 手动发起火山官方 OAuth 2.0 PKCE 授权（不依赖 Chrome 扩展，不读 Cookie）。
             if (req.method === "POST" && sub === "quota/login") {
@@ -463,14 +468,6 @@ export function apply(ctx, config = {}) {
               quota.logoutOAuth();
               const auth = await quota.authState();
               return json(res, 200, { ok: true, provider: { id: providerId, name: displayName }, auth, proxy: proxyLabel ?? null });
-            }
-            if (req.method === "POST" && sub === "quota/refresh") {
-              const result = await quota.refresh({ force: true, bypassBackoff: true });
-              syncPlanType(result);
-              const auth = await quota.authState();
-              return json(res, 200, result.ok
-                ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, auth, proxy: proxyLabel ?? null }
-                : { ok: false, provider: { id: providerId, name: displayName }, error: result.error, auth, proxy: proxyLabel ?? null });
             }
             if (sub === "credentials") {
               const primaryRef = apiKeyCandidates[0] || DEFAULT_KEY_CANDIDATES[0];

@@ -876,6 +876,14 @@ test("P1 #11 & #12: client.js CSS tokens, button types, English i18n, 502 login 
   await hookCallbacks[0].fn(false);
   assert.match(String(hookStates[2]), /^Quota endpoint unreachable: socket closed$/);
 
+  hookStates[1] = { planType: "medium", windows: [{ key: "fiveHour", percentUsed: 73 }] };
+  await hookCallbacks[0].fn(false);
+  assert.match(JSON.stringify(renderBadge()), /73% · Last known/);
+  fetchHandler = async () => Response.json({ ok: false, error: "unauthorized", auth: { mode: "none" } });
+  await hookCallbacks[0].fn(false);
+  assert.equal(hookStates[1], null);
+  assert.doesNotMatch(JSON.stringify(renderBadge()), /73%/);
+
   // ApiKeyConfigSection 同步双击 Save 仅发 1 次 POST
   let cfgComp = null;
   let cfgPostCount = 0;

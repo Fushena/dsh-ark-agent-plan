@@ -46,7 +46,7 @@ Open the host's **Plugins** page (sidebar) or **Settings → Plugins**, click **
 dsh-ark-agent-plan
 ```
 
-DSH automatically resolves via npm / `npmmirror` (fast in mainland China, supports pre-install preview and one-click updates). Pin a version with `dsh-ark-agent-plan@1.1.16`, or fall back to GitHub (`github:Fushena/dsh-ark-agent-plan#v1.1.16`) / Release `.tgz` URL if needed. With HMR on it goes live after a page refresh, otherwise restart the host.
+DSH automatically resolves via npm / `npmmirror` (fast in mainland China, supports pre-install preview and one-click updates). Pin a version with `dsh-ark-agent-plan@1.1.17`, or fall back to GitHub (`github:Fushena/dsh-ark-agent-plan#v1.1.17`) / Release `.tgz` URL if needed. With HMR on it goes live after a page refresh, otherwise restart the host.
 
 **B. Command line**
 
@@ -168,19 +168,19 @@ node test/run.mjs
 
 测试用本机 DeepSeek Harness 内置运行时；其他安装路径用 `DSH_TEST_NODE` 指定。
 
-覆盖 4 组最容易复发、也最难在真实环境里手动复现的缺陷：
+共 22 个测试文件，以下列出部分回归场景。
 
 | 用例 | 钉死的语义 |
 |---|---|
 | `test/client-badge.test.mjs` | 徽标示数固定取**近 5 小时**窗口的百分比，不是「三窗口最高」；缺 `fiveHour` 时才退回最高项 |
-| `test/sse.test.mjs` | `response.incomplete` 时未闭合块要补 `block-end`（不能抢在 max-tokens 前抛 `STREAM_CLOSED`）；内置工具活动项按 `output_index` 去重（无 `id` 时不得重复渲染） |
+| `test/sse.test.mjs` | 按 UTF-8 字节限制单个事件，跳过已知心跳，遇到损坏的 JSON 明确报错。 `response.incomplete` 时未闭合块要补 `block-end`（不能抢在 max-tokens 前抛 `STREAM_CLOSED`）；内置工具活动项按 `output_index` 去重（无 `id` 时不得重复渲染） |
 | `test/timeout.test.mjs` | 超时是**空闲超时**不是总时长：持续有数据的长回答不得被掐断 |
 | `test/catalog.test.mjs` | 401/403/429/5xx 的探测结果一律「无结论」，刷新失败并保留旧目录；`excludes`/`overrides` 在初始快照即生效 |
 | `test/quota.test.mjs` | 退避窗口内的面板轮询不得把退避自我放大到 30 分钟上限 |
 | `test/proxy.test.mjs` | undici 候选目录不得含 `process.cwd()`（宿主 RCE 回归）；home 兜底用 `os.homedir()`（Windows 上 `process.env.HOME` 为空） |
 | `test/route-guard.test.mjs` | Origin 必须按完整 authority（host+端口）校验：本机异端口 same-site 页面拒绝，合法同源/默认端口归一放行（2026-11-13 审计） |
 | `test/errors.test.mjs` | 429/5xx 先按状态码分类（RATE_LIMIT/SERVER 可重试），不被 body 里的 quota 字样抢判；缺 `index` 的 tool_calls delta 合并为同一块（2026-11-13 审计） |
-| `test/quota-audit.test.mjs` | 退避不挡手动「刷新」；并发手动刷新去重不互踩；窗口过期后 used 清零、remaining 恢复满额（2026-11-13 审计） |
+| `test/quota-audit.test.mjs` | 清除授权后丢弃旧请求数据，断网保留上次额度。 退避不挡手动「刷新」；并发手动刷新去重不互踩；窗口过期后 used 清零、remaining 恢复满额（2026-11-13 审计） |
 
 v1.0.4（2026-11-13 安全与稳定性审计）另钉死：内置工具长时间执行时 SSE 进行中事件必须续命空闲超时（`stream.test.mjs` D / `sse.test.mjs`）；身份校验前缀按段对齐（`glm-5.3-flash` 回显 `glm-5.3` 判不同模型剔除）；瞬时探测故障不进 6h 缓存；目录 signature 覆盖全部规格字段。
 
@@ -327,6 +327,12 @@ v1.1.16（2026-12-17，全量代码审查修复：SK 凭据校验、OAuth 生命
 - **前端 UI 与 `dsh-opencode-palette` 配色统一**：
   - `lib/client.js`：保存按钮改用 `--dsw-alias-button-primary-fill` + `--dsw-alias-label-primary-foreground`（修复亮主色主题白字不可读）；弹层优先 `--dsw-alias-bg-overlay` 跟随调色板；提高 `a.arkq-btn` / `h4.arkq-cfg-title` / `code.arkq-cfg-code` 选择器权重防止被调色板委托规则覆盖；将未定义 `--dsw-font-mono` 换为 `--ds-font-family-code` 并拆分 `font:` 简写；接入面板「退出授权」按钮、展示 OAuth 失败原因、修复 2.5s 轮询误取消在途请求、502 错误 JSON 解析与英文窗口名展示。
 - **验证**：新增 `test/audit-2026-12-17.test.mjs`（11 组端到端与回归用例），22 个测试文件全部通过。
+
+### v1.1.17（2026-12-17，流式回复完整性与额度状态修复）
+
+- 修复流式回复遇到损坏的 JSON 或 UTF-8 时仍按正常结束交付的问题。按字节限制单个 SSE 事件，兼容分片和常见心跳。
+- 清除授权或凭据失效后清空旧额度，防止晚到的请求带回旧套餐。临时断网时保留并标注上次数据。
+- 补充流式解析、授权切换和额度面板回归测试。
 
 ## License
 

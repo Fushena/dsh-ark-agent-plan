@@ -150,6 +150,7 @@ test("A4：手动刷新成功后，晚到的旧自动轮询响应不得覆盖新
     releaseOld();
     const oldResult = await oldTask;
     assert.equal(oldResult.ok, true);
+    assert.equal(oldResult.data.windows.find((w) => w.key === "fiveHour").used, 10);
     const afterWin = quota.peek().windows.find((w) => w.key === "fiveHour");
     assert.equal(afterWin.used, 10, `晚到的旧响应不得覆盖新缓存（实际 ${afterWin.used}）`);
     assert.equal(afterWin.remaining, 90);
@@ -157,4 +158,38 @@ test("A4：手动刷新成功后，晚到的旧自动轮询响应不得覆盖新
   } finally {
     Date.now = realNow;
   }
+});
+
+test("清除凭据后，已经发出的请求不得向调用方返回原套餐", async () => {
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const quota = new ArkQuota({ ctx: fakeCtx, logger, fetchImpl: async () => {
+    started.resolve();
+    await gate.promise;
+    return Response.json({ Result: { PlanType: "medium", AFPFiveHour: { Quota: 100, Used: 73 } } });
+  } });
+  const pending = quota.refresh({ force: true });
+  await started.promise;
+  quota.invalidateCredentials();
+  gate.resolve();
+  const result = await pending;
+  assert.equal(result.ok, false);
+  assert.equal(result.data, undefined);
+  assert.equal(quota.peek().ok, false);
+  quota.dispose();
+});
+
+test("网络失败可保留旧额度，明确拒绝凭据后必须清空", async () => {
+  let status = 200;
+  const quota = new ArkQuota({ ctx: fakeCtx, logger, fetchImpl: async () =>
+    Response.json({ Result: { PlanType: "medium", AFPFiveHour: { Quota: 100, Used: 73 } } }, { status }) });
+  const refresh = () => quota.refresh({ force: true, bypassBackoff: true });
+  assert.equal((await refresh()).ok, true);
+  status = 503;
+  assert.equal((await refresh()).ok, false);
+  assert.equal(quota.peek().ok, true);
+  status = 401;
+  assert.equal((await refresh()).ok, false);
+  assert.equal(quota.peek().ok, false);
+  quota.dispose();
 });
