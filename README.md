@@ -46,7 +46,7 @@ Open the host's **Plugins** page (sidebar) or **Settings → Plugins**, click **
 dsh-ark-agent-plan
 ```
 
-DSH automatically resolves via npm / `npmmirror` (fast in mainland China, supports pre-install preview and one-click updates). Pin a version with `dsh-ark-agent-plan@1.1.13`, or fall back to GitHub (`github:Fushena/dsh-ark-agent-plan#v1.1.13`) / Release `.tgz` URL if needed. With HMR on it goes live after a page refresh, otherwise restart the host.
+DSH automatically resolves via npm / `npmmirror` (fast in mainland China, supports pre-install preview and one-click updates). Pin a version with `dsh-ark-agent-plan@1.1.16`, or fall back to GitHub (`github:Fushena/dsh-ark-agent-plan#v1.1.16`) / Release `.tgz` URL if needed. With HMR on it goes live after a page refresh, otherwise restart the host.
 
 **B. Command line**
 
@@ -165,6 +165,8 @@ or ask a DSH agent to call `plugin_manager` → `install_bundle` with the clone'
 cd ark-agent-plan   # 进入本插件目录（clone 后的实际路径）
 node test/run.mjs
 ```
+
+测试用本机 DeepSeek Harness 内置运行时；其他安装路径用 `DSH_TEST_NODE` 指定。
 
 覆盖 4 组最容易复发、也最难在真实环境里手动复现的缺陷：
 
@@ -307,8 +309,6 @@ v1.1.14（2026-12-16，插件页精简简介与 API Key 安全隔离配置窗口
   - `lib/client.js` / `lib/credential-route.js` / `index.js`：在 DSH 插件详情页提供本插件专属的 API Key 录入卡片（支持火山方舟 Agent Plan API Key 与可选的标准方舟 v3 生图/生视频 Key）；输入/粘贴时明文可见便于核对，点击「保存」后立即清空页面草稿并收起为固定掩码 `••••••••••••`，密钥通过宿主 `ctx.credentials.set/unset` 隔离存入 DSH 凭据库并触发目录热更新；接口受同源守卫、凭据名白名单与 JSON 请求校验保护，绝不回传明文或落盘至插件配置。
   - **验证**：新增 `test/plugin-credentials.test.mjs`（5 项用例），21 个测试文件全部通过。
 
-测试用本机 DeepSeek Harness 内置运行时；其他安装路径用 `DSH_TEST_NODE` 指定。
-
 v1.1.15（2026-12-17，额度鉴权全面免 Cookie：火山官方 OAuth 2.0 + AK/SK 直连官方 OpenAPI）：
 - **彻底移除 `dsh-chrome-bridge` 与浏览器 Cookie 依赖**：`lib/quota.js` 重写（481→158 行核心逻辑），删除全部 Cookie 收割/存储/浏览器桥代码，新增 `lib/volc-auth.js`（Volcengine Signature V4 HMAC-SHA256 签名 + 官方 OAuth 2.0 PKCE），额度直连火山方舟官方 OpenAPI `GetAFPUsage` / `GetPersonalPlan`（`ark.cn-beijing.volcengineapi.com`，Version `2024-01-01`）。
 - **两种免浏览器扩展鉴权方式**：
@@ -316,6 +316,17 @@ v1.1.15（2026-12-17，额度鉴权全面免 Cookie：火山官方 OAuth 2.0 + A
   - **AK/SK 无头直连**：插件详情页凭据窗口或 DSH 凭据库配置 `VOLCENGINE_ACCESS_KEY_ID` / `VOLCENGINE_SECRET_ACCESS_KEY`（兼容 `VOLC_ACCESSKEY` / `VOLC_SECRETKEY` 别名，支持只读最小权限 IAM 子账号），静态 AK/SK 优先于 OAuth，全程零浏览器；凭据热更新自动触发额度重新同步。
 - **配置与路由变更**：移除 `allowBrowserForQuota`，新增 `accessKeyIdEnv` / `accessKeySecretEnv`（role `credential-ref`）；`GET quota` 返回新 `auth` 字段（`bridge` 字段移除）；新增 `POST quota/login`、`quota/login/cancel`、`quota/logout`；未授权时聊天与工具功能完全不受影响。
 - **验证**：`quota-harvest.test.mjs` 重写为免 Cookie 鉴权端到端回归（V4 签名含 STS、OAuth 回环防 state 伪造、`0600` 原子落盘、过期静默续期、AK/SK 优先级），`browser-discipline.test.mjs` 钉死源码零 Cookie/零桥依赖与「浏览器只从手动入口开」纪律，21 个测试文件全部通过。
+
+v1.1.16（2026-12-17，全量代码审查修复：SK 凭据校验、OAuth 生命周期加固、思考关断与调色板 UI 统一）：
+- **凭据与 OAuth/额度鉴权加固**：
+  - `lib/credential-route.js` / `lib/client.js`：修复 `ENV=VALUE` 正则误拦以 `=`/`==` 结尾的真实火山 IAM Base64 Secret Access Key 问题。
+  - `lib/volc-auth.js` / `lib/quota.js` / `index.js`：修复外部 `signal.abort()` 跳过 `VolcOAuthAuth.dispose()` 导致回调端口泄漏的问题；合并并发 `start()`、引入单调 `#authEpoch` 与回调 `AbortController` 杜绝取消/退出后会话复活、校验 `saveOAuthSession()` 返回值；AK/SK 改为成对解析防止跨账号混配、`.env` 按 `(mtimeMs, size)` 缓存并支持行内 `#` 注释与同名后值覆盖；Windows `openSystemBrowser` 改用 PowerShell 避开 `cmd.exe` 变量展开；新增 `invalidateCredentials()`、凭据变更清缓存/重置退避并去重重复拉取，补充 `redirect: "error"` 与 `closeIdleConnections()`。
+- **协议、思考控制、目录与多模态优化**：
+  - `lib/content.js` / `lib/chat.js` / `lib/adapter.js` / `lib/harness.js`：所有推理模型在 `reasoningEffort: "off"` 时均发送 `thinking: { type: "disabled" }`（修复用户关闭思考及 `session-title`/`timeline-report` 白烧思考 Token）；对齐 `toolsById` 防止并发工具调用复用 `index: 0` 时损坏参数；修复纯 `tool-addition`/`tool-removal` 元数据消息误裁当前轮思维链与插空 user 消息的问题；补齐 `</system-reminder>` 转义、assistant `offloaded` 图片投影、`cache_creation_input_tokens` 透传、未知模型 `reasoning: false` 及 `formatHarnessActivity` 日志/URL 瘦身。
+  - `lib/ark-api.js` / `lib/multimodal.js` / `lib/catalog.js` / `lib/media-io.js` / `lib/image-policy.js` / `lib/proxy.js` / `lib/route-guard.js` / `lib/timeout.js`：视频单次轮询补 30s 超时且 `readJson` 纳入瞬断重试；官方文档拉取补 8s 单源超时、5 MiB 上限与 6h 内存缓存；补 `Content-Length` 预检、图片并发缩放限流（6）、`NO_PROXY=""` 不遮蔽 `no_proxy`、路由守卫严格比对 `originProtocol !== scheme` 与单调时钟 `performance.now()`。
+- **前端 UI 与 `dsh-opencode-palette` 配色统一**：
+  - `lib/client.js`：保存按钮改用 `--dsw-alias-button-primary-fill` + `--dsw-alias-label-primary-foreground`（修复亮主色主题白字不可读）；弹层优先 `--dsw-alias-bg-overlay` 跟随调色板；提高 `a.arkq-btn` / `h4.arkq-cfg-title` / `code.arkq-cfg-code` 选择器权重防止被调色板委托规则覆盖；将未定义 `--dsw-font-mono` 换为 `--ds-font-family-code` 并拆分 `font:` 简写；接入面板「退出授权」按钮、展示 OAuth 失败原因、修复 2.5s 轮询误取消在途请求、502 错误 JSON 解析与英文窗口名展示。
+- **验证**：新增 `test/audit-2026-12-17.test.mjs`（11 组端到端与回归用例），22 个测试文件全部通过。
 
 ## License
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-ark-agent-plan",
-  "version": "1.1.15",
+  "version": "1.1.16",
   "description": "接入火山方舟 Ark Agent Plan 对话与多模态模型、思考强度控制、内置搜索与代码解释器、外部 MCP 及实时额度面板。",
   "author": "Fushena",
   "keywords": [

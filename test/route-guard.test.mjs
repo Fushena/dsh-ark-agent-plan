@@ -36,11 +36,16 @@ test('默认端口等价：origin 无端口 vs host 显式 80 → 放行', () =>
   assert.equal(r.ok, true);
 });
 
-test('默认端口等价：https origin 无端口 vs host 显式 443 → 放行', () => {
+test('默认端口等价：https origin 无端口 vs host 显式 443 → 放行（HTTPS 监听）；HTTP 监听下拒绝跨协议', () => {
   const r = trustedRouteRequest(req({
     host: '127.0.0.1:443', origin: 'https://127.0.0.1', 'sec-fetch-site': 'same-origin',
-  }));
+  }), undefined, 'https:');
   assert.equal(r.ok, true);
+  const mismatch = trustedRouteRequest(req({
+    host: '127.0.0.1:443', origin: 'https://127.0.0.1', 'sec-fetch-site': 'same-origin',
+  }));
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.reason, 'origin-protocol-mismatch');
 });
 
 test('localhost 同源（端口一致）放行', () => {

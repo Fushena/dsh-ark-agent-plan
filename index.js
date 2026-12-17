@@ -272,14 +272,30 @@ export function apply(ctx, config = {}) {
       refreshCatalog().catch(() => {});
     }
   };
-  const refreshQuotaIfAuthorized = async () => {
+  const refreshQuotaIfAuthorized = async ({ bypassBackoff = false } = {}) => {
     if (stopped) return null;
     const ready = await quota.hasCredentials().catch(() => false);
     if (stopped || !ready) return null;
-    return quota.refresh({ force: true }).then((result) => {
+    return quota.refresh({ force: true, bypassBackoff }).then((result) => {
       syncPlanType(result);
       return result;
     }).catch(() => null);
+  };
+  // 防止 creds.set/unset 同时经 credentials/reference-updated 与路由 onChanged 双触发并行重复 GetAFPUsage。
+  let lastQuotaCredRef = null;
+  let lastQuotaCredSource = null;
+  let lastQuotaCredAt = 0;
+  const onQuotaCredentialChanged = (ref, source) => {
+    if (stopped) return;
+    const now = Date.now();
+    if (source !== lastQuotaCredSource && ref === lastQuotaCredRef && now - lastQuotaCredAt < 250) {
+      return;
+    }
+    lastQuotaCredRef = ref;
+    lastQuotaCredSource = source;
+    lastQuotaCredAt = now;
+    quota.invalidateCredentials();
+    refreshQuotaIfAuthorized({ bypassBackoff: true }).catch(() => {});
   };
 
   ctx.effect(() => {
@@ -366,7 +382,7 @@ export function apply(ctx, config = {}) {
       if (stopped) return;
       const key = String(ref ?? "");
       if (watchedCatalogRefs.has(key)) refreshCatalog().catch(() => {});
-      if (watchedQuotaRefs.has(key)) refreshQuotaIfAuthorized().catch(() => {});
+      if (watchedQuotaRefs.has(key)) onQuotaCredentialChanged(key, "event");
     };
     const off = ctx.on("credentials/reference-updated", onCredUpdate);
     return () => { try { if (typeof off === "function") off(); else ctx.off?.("credentials/reference-updated", onCredUpdate); } catch { /* best effort */ } };
@@ -418,9 +434,10 @@ export function apply(ctx, config = {}) {
               const result = peeked.stale ? await quota.refresh({ force: true }) : { ok: true, data: peeked };
               syncPlanType(result);
               const auth = await quota.authState();
+              const latest = quota.peek();
               return json(res, 200, result.ok
                 ? { ok: true, provider: { id: providerId, name: displayName }, data: result.data, auth, proxy: proxyLabel ?? null }
-                : { ok: false, provider: { id: providerId, name: displayName }, ...(peeked.ok ? { data: peeked } : {}), error: result.error, auth, proxy: proxyLabel ?? null });
+                : { ok: false, provider: { id: providerId, name: displayName }, ...(latest.ok ? { data: latest } : {}), error: result.error, auth, proxy: proxyLabel ?? null });
             }
             // 手动发起火山官方 OAuth 2.0 PKCE 授权（不依赖 Chrome 扩展，不读 Cookie）。
             if (req.method === "POST" && sub === "quota/login") {
@@ -482,7 +499,7 @@ export function apply(ctx, config = {}) {
                     refreshCatalog().catch(() => {});
                   }
                   if (ref === accessKeyIdEnv || ref === accessKeySecretEnv) {
-                    quota.refresh({ force: true, bypassBackoff: true }).then(syncPlanType).catch(() => {});
+                    onQuotaCredentialChanged(ref, "route");
                   }
                 },
               });
