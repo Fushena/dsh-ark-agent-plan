@@ -194,4 +194,53 @@ const aliveProbe = async (url, init = {}) => {
   ]);
 }
 
+// 回归：small 套餐探测进行中升级为 large 并再次触发 refresh，排队/重跑后最终必须包含视频模型。
+{
+  const videoId = 'doubao-seedance-2.5-flash';
+  const docIds = ['doubao-seedream-5.5', videoId];
+  let probePaused;
+  let releaseFirstProbe;
+  const firstProbeReached = new Promise((resolve) => { probePaused = resolve; });
+  const firstProbeGate = new Promise((resolve) => { releaseFirstProbe = resolve; });
+  let pausedOnce = false;
+  const videoProbeCalls = [];
+
+  const fetchImpl = async (url, init = {}) => {
+    if (String(url).includes('docs.example.invalid')) {
+      return new Response(docIds.join('\n'), { status: 200 });
+    }
+    const body = init.body ? JSON.parse(init.body) : {};
+    if (body.model === videoId) {
+      videoProbeCalls.push({ path: new URL(url).pathname, body });
+    }
+    if (!pausedOnce && body.input !== 'hi') {
+      pausedOnce = true;
+      probePaused();
+      await firstProbeGate;
+    }
+    if (body.input === 'hi') return Response.json({ model: body.model });
+    return new Response('MissingParameter', { status: 400 });
+  };
+
+  const quota = { planType: 'small' };
+  const catalog = catalogWith(fetchImpl, { quota });
+  const firstRefresh = catalog.refresh();
+  await firstProbeReached;
+
+  // 探测尚在途时套餐由 small 变为 large，再次触发 refresh 不得被旧 inflight 吞掉。
+  quota.planType = 'large';
+  const secondRefresh = catalog.refresh();
+  assert.equal(catalog.refreshStatus().state, "queued");
+  releaseFirstProbe();
+  await Promise.all([firstRefresh, secondRefresh]);
+  assert.equal(catalog.refreshStatus().state, "completed");
+  assert.equal(catalog.refreshStatus().progress.percent, 100);
+  assert.ok(catalog.refreshStatus().probeRequests > 0);
+
+  assert.equal(catalog.find(videoId)?.transport, 'video', '探测中 small->large 变更套餐再刷新，最终目录必须包含视频模型');
+  assert.deepEqual(videoProbeCalls, [
+    { path: '/api/plan/v3/contents/generations/tasks', body: { model: videoId } },
+  ]);
+}
+
 console.log('catalog.test.mjs: 全部断言通过');

@@ -46,7 +46,7 @@ Open the host's **Plugins** page (sidebar) or **Settings → Plugins**, click **
 dsh-ark-agent-plan
 ```
 
-DSH automatically resolves via npm / `npmmirror` (fast in mainland China, supports pre-install preview and one-click updates). Pin a version with `dsh-ark-agent-plan@1.1.17`, or fall back to GitHub (`github:Fushena/dsh-ark-agent-plan#v1.1.17`) / Release `.tgz` URL if needed. With HMR on it goes live after a page refresh, otherwise restart the host.
+DSH automatically resolves via npm / `npmmirror` (fast in mainland China, supports pre-install preview and one-click updates). Pin a version with `dsh-ark-agent-plan@1.1.18`, or fall back to GitHub (`github:Fushena/dsh-ark-agent-plan#v1.1.18`) / Release `.tgz` URL if needed. With HMR on it goes live after a page refresh, otherwise restart the host.
 
 **B. Command line**
 
@@ -327,6 +327,15 @@ v1.1.16（2026-12-17，全量代码审查修复：SK 凭据校验、OAuth 生命
 - **前端 UI 与 `dsh-opencode-palette` 配色统一**：
   - `lib/client.js`：保存按钮改用 `--dsw-alias-button-primary-fill` + `--dsw-alias-label-primary-foreground`（修复亮主色主题白字不可读）；弹层优先 `--dsw-alias-bg-overlay` 跟随调色板；提高 `a.arkq-btn` / `h4.arkq-cfg-title` / `code.arkq-cfg-code` 选择器权重防止被调色板委托规则覆盖；将未定义 `--dsw-font-mono` 换为 `--ds-font-family-code` 并拆分 `font:` 简写；接入面板「退出授权」按钮、展示 OAuth 失败原因、修复 2.5s 轮询误取消在途请求、502 错误 JSON 解析与英文窗口名展示。
 - **验证**：新增 `test/audit-2026-12-17.test.mjs`（11 组端到端与回归用例），22 个测试文件全部通过。
+
+### v1.1.18（2026-12-20，模型目录同步与流式兼容性）
+
+- 探测过程中切换套餐时补跑目录同步，避免升级后缺少视频模型或降级后仍展示视频模型。
+- 流式回复兼容 CR、LF、CRLF 混合换行和跨分片分隔符。
+- 打开额度面板可查看模型目录状态、进度和本轮探测请求数。请求数不等同于扣费次数。过期数据保留上次同步时间并标注缓存。
+- 点击「导出脱敏诊断」在本机保存 JSON。文件包含插件名、目录状态、进度、探测请求数和同步时间戳（毫秒），不含密钥、账号、会话正文或原始错误。
+- GitHub Actions 在推送、拉取请求或手动触发时运行回归。使用 Node.js 24，执行 `npm ci --prefix .github/ci --ignore-scripts` 安装锁定依赖后，在仓库根目录运行 `DSH_TEST_NODE="$(command -v node)" DSH_TEST_RUNTIME="$PWD/.github/ci" node test/run.mjs` 和 `node .github/ci/diagnostics.mjs`。测试需要本机回环端口，无需真实模型凭据。
+- 可锁定 `dsh-ark-agent-plan@1.1.18` 或 `github:Fushena/dsh-ark-agent-plan#v1.1.18`。
 
 ### v1.1.17（2026-12-17，流式回复完整性与额度状态修复）
 

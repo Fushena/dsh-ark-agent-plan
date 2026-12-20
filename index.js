@@ -259,10 +259,12 @@ export function apply(ctx, config = {}) {
     if (typeof ctx.emit === "function") ctx.emit("llm/models-updated", providerId);
     if (typeof ctx.llm.emitAdaptersUpdated === "function") ctx.llm.emitAdaptersUpdated();
   };
-  const refreshCatalog = () => catalog.refresh(refreshSignal()).then((updated) => {
+  // 信号工厂交给 catalog：排队补跑时才创建新的超时预算，同时保留 lifetime 取消。
+  const refreshCatalog = () => catalog.refresh(refreshSignal).then((updated) => {
     if (updated) notifyCatalogUpdated();
     return updated;
   });
+  const withCatalogStatus = (payload) => ({ ...payload, catalogRefresh: catalog.refreshStatus() });
   let lastPlanType = quota.peek()?.planType ?? null;
   const syncPlanType = (result) => {
     if (stopped || !result?.ok) return;
@@ -428,6 +430,10 @@ export function apply(ctx, config = {}) {
               sub = parsedUrl.pathname
                 .slice(ROUTE_PREFIX.length).replace(/^\/+/, "");
             } catch { /* keep "" */ }
+            // 面板进度轮询只读内存，不能触发额度回源或凭据读取。
+            if (req.method === "GET" && sub === "quota/catalog") {
+              return json(res, 200, withCatalogStatus({ ok: true }));
+            }
             const manualRefresh = req.method === "POST" && sub === "quota/refresh";
             if (manualRefresh || (req.method === "GET" && (sub === "quota" || sub === ""))) {
               const result = manualRefresh || quota.peek().stale
@@ -439,17 +445,17 @@ export function apply(ctx, config = {}) {
               const data = auth.mode !== "none" && latest.ok ? latest : null;
               const ok = result.ok && data !== null;
               if (ok) syncPlanType({ ok, data });
-              return json(res, 200, {
+              return json(res, 200, withCatalogStatus({
                 ok, provider: { id: providerId, name: displayName }, data, auth, proxy: proxyLabel ?? null,
                 ...(ok ? {} : { error: result.error ?? latest.error ?? "额度请求已失效" }),
-              });
+              }));
             }
             // 手动发起火山官方 OAuth 2.0 PKCE 授权（不依赖 Chrome 扩展，不读 Cookie）。
             if (req.method === "POST" && sub === "quota/login") {
               const login = await quota.startOAuthLogin({ openBrowser: true });
               const auth = await quota.authState();
               const peeked = quota.peek();
-              return json(res, login.ok ? 200 : 502, {
+              return json(res, login.ok ? 200 : 502, withCatalogStatus({
                 ok: login.ok,
                 provider: { id: providerId, name: displayName },
                 ...(peeked.ok ? { data: peeked } : {}),
@@ -457,17 +463,17 @@ export function apply(ctx, config = {}) {
                 auth,
                 ...(login.ok ? {} : { error: login.message }),
                 proxy: proxyLabel ?? null,
-              });
+              }));
             }
             if (req.method === "POST" && sub === "quota/login/cancel") {
               quota.cancelOAuthLogin("用户取消了授权");
               const auth = await quota.authState();
-              return json(res, 200, { ok: true, provider: { id: providerId, name: displayName }, auth, proxy: proxyLabel ?? null });
+              return json(res, 200, withCatalogStatus({ ok: true, provider: { id: providerId, name: displayName }, auth, proxy: proxyLabel ?? null }));
             }
             if (req.method === "POST" && sub === "quota/logout") {
               quota.logoutOAuth();
               const auth = await quota.authState();
-              return json(res, 200, { ok: true, provider: { id: providerId, name: displayName }, auth, proxy: proxyLabel ?? null });
+              return json(res, 200, withCatalogStatus({ ok: true, provider: { id: providerId, name: displayName }, auth, proxy: proxyLabel ?? null }));
             }
             if (sub === "credentials") {
               const primaryRef = apiKeyCandidates[0] || DEFAULT_KEY_CANDIDATES[0];

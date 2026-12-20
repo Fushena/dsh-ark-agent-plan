@@ -156,6 +156,57 @@ await (async () => {
   await assert.rejects(collect(responsesToDshChunks(new Response('data: {"type":\n\n').body)), malformed);
   const broken = 'data: {"choices":[{"delta":{"content":"请"}}]}\n\ndata: {"choices":[{"delta":{"content":"不要"}}]\n\ndata: {"choices":[{"delta":{"content":"关机"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
   await assert.rejects(collect(chatToDshChunks(new Response(broken).body)), malformed);
+
+  // CR / LF / CRLF 跨分片与 EOF 回归（两边仓库保持一致）
+  const chunked = (parts) => new ReadableStream({
+    start(c) {
+      const enc = new TextEncoder();
+      for (const part of parts) c.enqueue(typeof part === "string" ? enc.encode(part) : part);
+      c.close();
+    },
+  });
+  const byByte = (text) => {
+    const raw = new TextEncoder().encode(text);
+    return chunked([...raw].map((b) => Uint8Array.of(b)));
+  };
+  for (const eol of ["\r", "\n", "\r\n"]) {
+    const payload = [
+      `: keepalive${eol}${eol}`,
+      `event: msg${eol}data: {"k":"${eol === "\r" ? "cr" : eol === "\n" ? "lf" : "crlf"}",${eol}data: "n":1}${eol}${eol}`,
+      `data: {"eof":true}${eol}`,
+    ].join("");
+    const expected = [{ k: eol === "\r" ? "cr" : eol === "\n" ? "lf" : "crlf", n: 1 }, { eof: true }];
+    assert.deepEqual(await parse(new Response(payload).body), expected);
+    assert.deepEqual(await parse(byByte(payload)), expected);
+  }
+  // 混合 CR / LF / CRLF、在 \r 与 \n 之间切分、以及无尾换行 EOF
+  assert.deepEqual(
+    await parse(chunked([
+      'data: {"a":\r',
+      '\ndata: 1}\r',
+      '\n\r',
+      '\ndata: {"b":2}\r',
+      '\r',
+      'data: {"c":3}\n',
+      '\n: ping\r',
+      '\r',
+      'data: {"tail":"no-eol"}',
+    ])),
+    [{ a: 1 }, { b: 2 }, { c: 3 }, { tail: "no-eol" }],
+  );
+  // 跨分片 CRLF 在 EOF 处断开（\r 与 \n 分属最后两片），以及单 \r 紧接 EOF
+  assert.deepEqual(await parse(chunked(['data: {"eof":"crlf"}\r', '\n'])), [{ eof: "crlf" }]);
+  assert.deepEqual(await parse(chunked(['data: {"eof":"cr"}\r'])), [{ eof: "cr" }]);
+  // 空事件尾随 [DONE] 与不同行尾
+  for (const eol of ["\r", "\n", "\r\n"]) {
+    const withDone = `data: {"ok":1}${eol}${eol}data: [DONE]${eol}${eol}data: {"after":2}${eol}${eol}`;
+    assert.deepEqual(await parse(byByte(withDone)), [{ ok: 1 }]);
+  }
+  // 跨分片 CR/LF/CRLF 不得破坏 maxEventBytes 上限与 EOF 截断检测
+  const crEvent = 'data: {"text":"中文"}';
+  const crLen = new TextEncoder().encode(crEvent).length;
+  assert.deepEqual(await parse(byByte(`${crEvent}\r\r${crEvent}\r`), crLen), [{ text: "中文" }, { text: "中文" }]);
+  await assert.rejects(parse(chunked(['data: {"broken":1\r', '\n']), crLen), malformed);
 })();
 
 console.log('sse.test.mjs: 全部断言通过');
